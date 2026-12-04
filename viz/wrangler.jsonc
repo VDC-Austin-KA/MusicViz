@@ -6,5 +6,13 @@
   "$schema": "https://unpkg.com/wrangler/config-schema.json",
   "name": "ackerworks-viz",
   "pages_build_output_dir": "./dist",
-  "compatibility_date": "2026-12-04"
+  "compatibility_date": "2026-12-04",
+  // Non-secret config for functions/hub/[[path]].ts. Secrets HUB_ACCESS_CLIENT_ID /
+  // HUB_ACCESS_CLIENT_SECRET (Access service token "viz-pages-to-hub") live in
+  // Pages > ackerworks-viz > Settings > Variables and Secrets.
+  "vars": {
+    "HUB_ORIGIN": "https://hub.ackerworks.com",
+    "ACCESS_TEAM_DOMAIN": "kacker.cloudflareaccess.com",
+    "ACCESS_AUD": "27d0116a1d3d7aa931f6b00e33c0e9f6750c229d2bed0dfaf98bbc5687e5d468"
+  }
 }
