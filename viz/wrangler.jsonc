@@ -1,0 +1,10 @@
+// Cloudflare Pages config for viz.ackerworks.com.
+// Production deploys run from Cloudflare's Git integration (project "ackerworks-viz",
+// root dir "viz", build "npm ci && npm run build", output "dist") on every push to main.
+// This file lets you also deploy by hand:  npm run build && npx wrangler pages deploy
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "ackerworks-viz",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-12-04"
+}
