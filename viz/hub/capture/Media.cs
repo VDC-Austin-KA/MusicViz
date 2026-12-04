@@ -44,13 +44,20 @@ static class Media
 
         var commands = Task.Run(async () =>
         {
-            string? line;
-            while ((line = await reader.ReadLineAsync()) != null)
+            // Once the hub has pinged (every 3 s), 10 s of silence means it restarted behind Docker's
+            // port proxy, which never closes our end; drop the link so both links reconnect.
+            var pinged = false;
+            while (true)
             {
+                var read = reader.ReadLineAsync();
+                if (pinged && await Task.WhenAny(read, Task.Delay(10000)) != read) break;
+                var line = await read;
+                if (line is null) break;
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
                     var cmd = doc.RootElement.GetProperty("cmd").GetString();
+                    if (cmd == "ping") { pinged = true; continue; }
                     var uri = doc.RootElement.TryGetProperty("uri", out var u) ? u.GetString() : null;
                     var s = await Spotify();
                     if (cmd == "play" && uri is { Length: > 0 } && uri.StartsWith("spotify:"))

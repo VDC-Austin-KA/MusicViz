@@ -157,6 +157,10 @@ function openTcp() {
     .createServer((sock) => {
       control?.destroy()
       control = sock
+      // Heartbeat: Docker's port proxy keeps the helper's sockets open across hub restarts, so the
+      // helper treats a silent control link as dead and reconnects both links.
+      const ping = setInterval(() => sock.write('{"cmd":"ping"}\n'), 3000)
+      sock.on('close', () => clearInterval(ping))
       let buf = ''
       sock.setEncoding('utf8')
       sock.on('data', (d) => {
