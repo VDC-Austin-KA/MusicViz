@@ -23,7 +23,7 @@ __DOCKERFILE__
       # Set HUB_PCM_TCP=7777 in .env next to this file to switch.
       HUB_PCM_TCP: ${HUB_PCM_TCP:-}
     ports:
-      - "127.0.0.1:7777:7777"
+      - "127.0.0.1:7777-7778:7777-7778"
     # devices:
     #   - /dev/snd:/dev/snd
     volumes:
