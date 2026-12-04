@@ -25,6 +25,18 @@ deliberately sets no CSP; if one is added it must allow `frame-src`/`script-src`
 `open.spotify.com` and `img-src i.scdn.co`, and keep `display-capture` and
 `microphone` allowed for tab-audio capture and mic input.
 
+## Access and the home hub
+
+| Piece | Setting |
+| --- | --- |
+| Access team | `kacker.cloudflareaccess.com` |
+| `viz.ackerworks.com` | Public (no Access), by owner choice |
+| `hub.ackerworks.com` | Access app "hub" (AUD `46f5b4a9…9fe2`): service token "viz-pages-to-hub" (non_identity) + owner email |
+| Pages secrets | `HUB_ACCESS_CLIENT_ID`, `HUB_ACCESS_CLIENT_SECRET` (that service token, expires after 1 year) |
+| Pages vars | `HUB_ORIGIN`, `ACCESS_TEAM_DOMAIN` in `wrangler.jsonc` |
+
+The site is public, so anyone using it can reach the hub through `/hub/*`; only direct requests to `hub.ackerworks.com` are blocked.
+
 ## Manual deploy (fallback)
 
 ```bash
