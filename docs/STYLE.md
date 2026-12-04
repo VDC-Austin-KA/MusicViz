@@ -1,8 +1,14 @@
 # Visual Style Guide — viz.ackerworks.com
 
-Distilled from the 13 project reference stills (`IMG_0237`–`IMG_0249`) and all 30 items on the
-Cosmos board [cosmos.so/keith77/viz](https://www.cosmos.so/keith77/viz) (26 videos watched start to
-end via 10-frame full-length contact sheets, 3 animated loops, 1 still). Contact sheets live in the
+Distilled from KA's 7 uploaded videos (U1–U7), the 13 project reference stills
+(`IMG_0237`–`IMG_0249`) and all 30 items on the Cosmos board
+[cosmos.so/keith77/viz](https://www.cosmos.so/keith77/viz) (every video watched start to end via
+10-frame full-length contact sheets).
+
+**How to use the references:** they show the *visual output* to aim for, not material to copy.
+None of them react to music. The method for making each look music-reactive is in §6.
+
+Contact sheets live in the
 project files at `style/board-sheets/`; item metadata in `style/board-items.json`.
 
 ## 1. The big idea: two worlds and the drop between them
@@ -72,6 +78,7 @@ Colour rules:
 | **Chromatic starburst** | C15, C25 | Radial prism streaks that expand and contract with the music; feather spikes like a radial spectrum |
 | **Cosmic portrait** | C19 | Out of scope for generation (figurative), but borrow its red/blue split, star glints and marbled swirl |
 | **Glass rosette** | C10 | Phyllotaxis petals in glossy rainbow glass; almost no motion; brightness breathes with bass |
+| **Hex lattice vortex** | U4 | 3D surface of hexagonal cells with iridescent glints (reds, silvers, rainbow foil), undulating and twisting into a vortex |
 | **HUD overlay** | C29 | Equalizer vocabulary for a thin overlay layer: radial spectrum ring, mirrored waveform, glowing bars; neon pink/violet/cyan on black |
 
 ## 4. Motion language (measured)
@@ -103,34 +110,69 @@ Apply in this order:
 
 Avoid flat vector fills, hard UI-looking shapes in the main canvas, and neutral grey.
 
-## 6. Audio → visual mapping
+## 6. Making it music-reactive (our method)
 
-What the references teach: most board clips are loops with music laid on top, but the few that
-are truly reactive (C1, C10, C26) all do the same thing: **bass drives brightness and glow**, with
-the visual response trailing the audio by **50–250 ms** (correlation up to +0.57). Geometry stays
-smooth. So use smoothed envelopes, not raw jitter.
+The references are **pre-rendered loops with no music sync**. Treat them only as the look to
+hit. Reactivity is ours to design. The method: every scene is a procedural shader whose look
+comes from a small set of **levers** (named parameters). The audio engine produces a few smoothed
+**signals**, and a modulation matrix wires signals to levers with a depth and a curve. When the
+music is silent, each scene still runs on its own clock and looks like the reference.
 
-Envelope defaults: attack 20–40 ms, release 200–350 ms; adaptive normalisation per band
-(rolling 8–10 s min/max).
+### 6.1 Signals (from live audio, AudioWorklet FFT)
 
-| Audio feature | Band / detector | Drives |
+| Signal | How it's computed | Character |
 |---|---|---|
-| **Sub + bass** | 20–150 Hz | Global brightness and bloom strength; scale breathing (2–6% zoom pulse); fluid splat force; orb displacement amplitude; feedback zoom amount |
-| **Beat / kick onset** | Spectral flux in the low band, with tempo tracking | One-shot hit: bloom flash, chromatic-aberration spike, radial shockwave ring, palette phase step (World B); kaleidoscope segment count may step on downbeats every 4 or 8 bars |
-| **Low mids** | 150–500 Hz | Fluid vorticity, domain-warp amplitude, marbling turbulence, smoke billow |
-| **Mids** | 500 Hz–2 kHz | Symmetry twist, petal and segment detail, hue drift speed, tunnel wall pattern speed |
-| **Highs** | 2–16 kHz | Sparkle and star particles, grain amount, edge glow width, thin line shimmer, HUD overlay detail |
-| **Energy** | RMS smoothed over 2–8 s | World A ↔ B blend; saturation; base motion speed (the motion budget in §4); camera fly speed |
-| **Spectral centroid** | Brightness of the sound | Palette temperature: dark and warm for low centroid, bright and cool for high |
-| **Drop / section change** | Energy jump over about 4 bars, or a long build followed by a bass return | The "reality break" transition into World B; scene family change via feedback morph |
-| **Silence / breakdown** | Energy below threshold | Settle into World A: slow drift, grain up, saturation down, fewer particles |
+| `bass` | 20–150 Hz energy, adaptive-normalised (rolling 8–10 s min/max), attack 20–40 ms, release 200–350 ms | Body, pressure |
+| `lowMid` | 150–500 Hz, same envelope | Warmth, swell |
+| `mid` | 500 Hz–2 kHz | Melody, vocals |
+| `high` | 2–16 kHz, faster release (~120 ms) | Air, shimmer |
+| `beat` | Low-band spectral-flux onset with tempo tracking; a 0→1 impulse decaying over ~250 ms | Hits |
+| `beatPhase` | 0–1 ramp across each beat, plus `bar` counter | Lets motion lock to tempo |
+| `energy` | RMS smoothed over 2–8 s | Section intensity |
+| `centroid` | Spectral centroid, normalised | Brightness of the sound |
+| `drop` | Fires when `energy` jumps sharply after a build (≥ 4 bars of rising energy, then a bass return) | Big moments |
+| `silence` | `energy` below threshold for > 1 s | Breakdowns |
 
-Track-level hints from Spotify (genre, tempo, or user mood choice) can pick the starting palette
-and family. Note that since 27 Nov 2024 Spotify no longer gives new apps access to the Audio
-Features, Audio Analysis or Recommendations endpoints
-([Spotify blog](https://developer.spotify.com/blog/2024-11-27-changes-to-the-web-api)), so all
-reactivity above has to come from live analysis (an analyser node on the playing audio, or tab or
-system capture), not from Spotify metadata.
+### 6.2 Universal wiring (applies to every scene)
+
+| Signal | Lever | Depth / curve |
+|---|---|---|
+| `bass` | exposure + bloom strength | +0 to +60%, ease-out curve |
+| `bass` | scale breathing (camera zoom pulse) | 2–6% |
+| `beat` | bloom flash, chromatic-aberration spike, radial shockwave ring | CA 1 px → 6–10 px, then decay |
+| `beatPhase` | rotation and zoom speed lock | Zoom/rotate in whole-beat increments so motion feels on tempo |
+| `high` | grain amount, sparkle particles, edge-glow width | grain 3% → 8% |
+| `energy` | base motion speed (the motion budget in §4), saturation, World A↔B blend | Quiet 2–15 · groove 20–45 · peak 50–90 frame-delta |
+| `centroid` | palette temperature | Warm/dark for low, cool/bright for high |
+| `drop` | "reality break" transition to World B or to the next scene, via feedback morph | 1–2 bars |
+| `silence` | settle: drift slows, saturation drops, grain rises | Over 2–4 s |
+
+### 6.3 Scene levers (KA's seven uploaded videos as the first seven scenes)
+
+| Scene (look target) | Autonomous base motion | Levers and their signals |
+|---|---|---|
+| **Thermal void fluid** (U1, IMG_0238) | Domain-warped fbm drifts; Thermal palette gradient map; heavy grain | `bass` → a black void tears open in the centre and swallows the heat (void radius); `beat` → dye splats at hot spots; `lowMid` → warp turbulence; `high` → grain and white hotspot count |
+| **Neon 8-point star** (U2, C22) | Hard-edge star stripes scroll outward, colours cycle | `beatPhase` → stripe scroll locked to tempo (one band per beat); `beat` → palette step; `mid` → star twist; `energy` → number of points (8 → 12 → 16 on bar lines) |
+| **Op-art checker tunnel** (U3, C27) | Checker rings and spokes zoom inward | `bass` → zoom speed surge; `beat` → ring/spoke mode flip and RGB-split spike; `high` → checker frequency; `energy` → strobe intensity (capped for photosensitivity) |
+| **Hex lattice vortex** (U4) | 3D hex-cell surface slowly undulating, iridescent cells | `bass` → wave height across the surface; `mid` → twist into vortex; `high` → per-cell glint; `beat` → ripple ring travelling across the cells |
+| **Rain-street reality break** (U5, C14, IMG_0243) | Moody Rain Noir layer: slow parallax, wet reflections streak | `energy` and `drop` → psychedelic layer floods in through a displacement crack, then recedes; `bass` → reflection streak length; `high` → rain sparkle |
+| **Bead mandala** (U6, C23) | Dash-dot flower rotates; dots flow outward | `mid` → petal count; `bass` → dot size and glow; `beatPhase` → rotation step per beat; `high` → dot colour scatter |
+| **Iridescent film** (U7, IMG_0237) | Soap-film fluid swirls; thin-film hue from thickness | `bass` → film thickness swing (hue bands slide); `beat` → splat with a dark eye; `lowMid` → vorticity; `high` → fine vein detail |
+
+The other scene families in §3 follow the same pattern: pick 4–6 levers that define the look, keep
+a base clock running, and wire them with the universal table plus 2–3 scene-specific mappings.
+
+### 6.4 Rules for good reactivity
+- Envelopes, never raw FFT values. Nothing should flicker at frame rate.
+- One strong mapping per signal per scene; stacking many weak ones reads as noise.
+- Lock big motion to `beatPhase` so it lands on the beat, and keep small motion free-running.
+- Reserve the largest changes (scene change, World B) for `drop`, so they stay special.
+- Cap flash rate and luminance swing (≤ 3 large flashes per second) for photosensitive viewers.
+
+Spotify note: since 27 Nov 2024 new apps cannot use Spotify's Audio Features, Audio Analysis or
+Recommendations endpoints
+([Spotify blog](https://developer.spotify.com/blog/2024-11-27-changes-to-the-web-api)), so every
+signal above comes from live analysis of the playing audio.
 
 ## 7. Do and don't
 
@@ -139,6 +181,7 @@ Do:
 - Use symmetry and centre focus; let the eye fall into the middle.
 - Morph everything; trails and feedback are the glue.
 - Let bass make the whole image breathe and bloom.
+- Keep every scene beautiful with no audio at all; music adds to it.
 
 Don't:
 - Jump-cut between scenes.
@@ -148,16 +191,20 @@ Don't:
 
 ## 8. Reference index
 
+Uploaded videos (project files `uploads/hearth/`): U1 `408c5595` thermal void fluid · U2 `42e78285`
+neon 8-point star (= C22) · U3 `80589ea2` op-art checker tunnel (= C27) · U4 `97e48682` hex lattice
+vortex · U5 `c761e9c7` rain-street reality break (= C14) · U6 `d0a82c6d` bead mandala (= C23) ·
+U7 `fe9c22a7` iridescent film (source of IMG_0237).
+
 Project stills: 0237 iridescent fluid · 0238 thermal noise · 0239 marbled oil · 0240 mirror whiteout ·
 0241 emerald kaleidoscope · 0242 cymatic orb · 0243 rain noir · 0244 vortex dusk · 0245 smoke ink ·
 0246 iris watercolor · 0247 violet nebula · 0248 rose nebula · 0249 teal-amber nebula.
 
-Cosmos board (C0–C29, board order): C0 magenta fractal spiral · C1 jewel kaleidoscope (reactive) ·
+Cosmos board (C0–C29, board order): C0 magenta fractal spiral · C1 jewel kaleidoscope ·
 C2 rainbow fractal swirl · C3 prism crystal tunnel · C4 mirrored bead fields · C5 filament fractal ·
-C6 neon tubes · C7 rainbow mirror rings · C8 pastel fractal zoom · C9 photo mandala · C10 glass rosette
-(reactive) · C11 mirrored bead face · C12 rectangular Droste tunnel · C13 neon stained glass ·
+C6 neon tubes · C7 rainbow mirror rings · C8 pastel fractal zoom · C9 photo mandala · C10 glass rosette · C11 mirrored bead face · C12 rectangular Droste tunnel · C13 neon stained glass ·
 C14 rain-street reality break · C15 chromatic starburst · C16 liquid rainbow marble · C17 neon maze
 tunnel · C18 op-art eyes · C19 cosmic portrait · C20 lilac/gold mirror contours · C21 pastel hex
 kaleidoscope · C22 8-point star loop · C23 dash-dot flower · C24 hypnotic eye · C25 feather burst ·
-C26 warp-speed spiral (reactive) · C27 strobing checker kaleidoscope · C28 RGB stripe tunnel ·
+C26 warp-speed spiral · C27 strobing checker kaleidoscope · C28 RGB stripe tunnel ·
 C29 HUD equalizer pack.
