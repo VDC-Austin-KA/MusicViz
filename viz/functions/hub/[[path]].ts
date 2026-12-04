@@ -1,10 +1,10 @@
 /**
  * /hub/* → the home hub (Docker on KA's home computer, published through a Cloudflare Tunnel at
- * HUB_ORIGIN and protected there by Cloudflare Access with a service token).
+ * HUB_ORIGIN and protected there by Cloudflare Access: only this Function's service token gets in).
  *
- * The site itself sits behind Cloudflare Access; this Function re-verifies the visitor's Access
- * JWT (fail closed) before forwarding, so the stream can never be reached anonymously, even if
- * Access were misconfigured. Streams (/stream.mp3, /api/events) are passed through unbuffered.
+ * KA decided (2026-12-04) that the hub stream is public: any visitor may play it, no sign-in.
+ * If ACCESS_TEAM_DOMAIN + ACCESS_AUD are ever set again, visitors must carry a valid Access JWT
+ * (fail closed). Only an allow-list of routes is forwarded. Streams pass through unbuffered.
  */
 import { verifyAccess } from '../_lib/access'
 
@@ -28,12 +28,12 @@ const ALLOWED = /^\/(stream\.mp3|api\/(status|events|player\/[a-z_]+|library\/pl
 
 export async function onRequest({ request, env, params }: Ctx): Promise<Response> {
   const team = (env.ACCESS_TEAM_DOMAIN || '').replace(/^https?:\/\//, '').replace(/\/$/, '')
-  if (!team || !env.ACCESS_AUD) return json(403, { error: 'access-not-configured' })
-  if (!(await verifyAccess(request.headers.get('cf-access-jwt-assertion'), team, env.ACCESS_AUD))) return json(403, { error: 'forbidden' })
-  if (!env.HUB_ORIGIN) return json(503, { error: 'hub-not-configured' })
-
+  if (team && env.ACCESS_AUD && !(await verifyAccess(request.headers.get('cf-access-jwt-assertion'), team, env.ACCESS_AUD))) {
+    return json(403, { error: 'forbidden' })
+  }
   const segs = Array.isArray(params.path) ? params.path : params.path ? [params.path] : []
   const path = `/${segs.join('/')}`
+  if (!env.HUB_ORIGIN) return json(503, { error: 'hub-not-configured' })
   if (!ALLOWED.test(path)) return json(404, { error: 'not-found' })
 
   const url = new URL(request.url)

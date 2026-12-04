@@ -90,6 +90,8 @@ KA asked for no Spotify Web API. Two media paths:
   that stream and analyzes it locally, so visuals are locked to what is heard; `AudioEngine`
   delays frames by `outputLatency` (+ user offset) for Bluetooth/CarPlay. Reached through a
   Cloudflare Tunnel (`hub.ackerworks.com`, Access service-auth) via the `/hub/*` Pages Function.
+  The site and the hub stream are public by KA's decision (2026-12-04); hub.ackerworks.com itself only
+  accepts the Function's Access service token. Setting ACCESS_TEAM_DOMAIN + ACCESS_AUD re-gates /hub.
 - **Embed + tab capture (desktop fallback):** Spotify Embed iFrame API (full tracks if signed in,
   else 30 s previews) and `getDisplayMedia` tab audio.
 
