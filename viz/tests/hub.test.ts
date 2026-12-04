@@ -122,6 +122,26 @@ describe('hub server (test signal mode)', () => {
     expect(bytes).toBeLessThan(140_000)
   }, 10000)
 
+  it('aligns each listener stream to the analysis feed', async () => {
+    const ctrl = new AbortController()
+    const r = await fetch(`${base}/stream.mp3?sid=test1`, { headers: auth, signal: ctrl.signal })
+    await r.body!.getReader().read()
+    const info = await (await fetch(`${base}/api/stream-info?sid=test1`, { headers: auth })).json()
+    ctrl.abort()
+    expect(info.rate).toBe(44100)
+    expect(info.recordBytes).toBe(168)
+    expect(info.startSample).toBeLessThanOrEqual(info.nowSample)
+    expect((await fetch(`${base}/api/stream-info?sid=nope`, { headers: auth })).status).toBe(404)
+    const f = new AbortController()
+    const fr = await fetch(`${base}/features`, { headers: auth, signal: f.signal })
+    expect(fr.headers.get('x-record-bytes')).toBe('168')
+    const { value } = await fr.body!.getReader().read()
+    f.abort()
+    expect(value!.length).toBeGreaterThanOrEqual(168)
+    const buf = Buffer.from(value!)
+    expect(buf.readDoubleLE(0) % 512).toBe(0)
+  }, 10000)
+
   it('blocks unknown routes and exposes state only with credentials', async () => {
     expect((await fetch(`${base}/api/nope`, { headers: auth })).status).toBe(404)
     expect((await fetch(`${base}/internal/state`)).status).toBe(401)

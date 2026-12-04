@@ -55,6 +55,78 @@ export class OnsetDetector {
   }
 }
 
+/**
+ * Song-arc tracker: section-level energy and mood over 10–60 s. Turns the short-term energy
+ * stream into the emotional journey the visuals follow — tension builds, releases after
+ * drops, calm passages, and structural section changes.
+ */
+export class ArcTracker {
+  private slow = 0 // ~20 s energy
+  private fast = 0 // ~3 s energy
+  private hist: number[] = [] // 4 Hz samples of `fast`, 64 s
+  private acc = 0
+  private lastChange = 0
+  private clock = 0
+  private primed = false
+  private density = 0
+
+  reset(live: LiveState): void {
+    this.slow = this.fast = 0
+    this.hist = []
+    this.primed = false
+    live.arcEnergy = live.tension = live.release = 0
+    live.calm = 1
+    live.sectionAge = 0
+  }
+
+  /**
+   * @param e instantaneous energy 0..1 (already 0 while arrested)
+   * @param kicksPerSec current kick density
+   * @param dropped true on the frame a drop starts
+   */
+  push(e: number, kicksPerSec: number, dropped: boolean, dt: number, live: LiveState): void {
+    this.clock += dt
+    if (!this.primed && e > 0.05) {
+      this.slow = this.fast = e
+      this.primed = true
+    }
+    this.fast += (e - this.fast) * coef(dt, 3)
+    this.slow += (e - this.slow) * coef(dt, 20)
+    this.density += (kicksPerSec - this.density) * coef(dt, 6)
+    live.arcEnergy = clamp01(this.slow)
+    this.acc += dt
+    if (this.acc >= 0.25) {
+      this.acc = 0
+      this.hist.push(this.fast)
+      if (this.hist.length > 256) this.hist.shift()
+    }
+    const h = this.hist
+    const at = (secAgo: number) => h[Math.max(0, h.length - 1 - Math.round(secAgo * 4))] ?? this.fast
+    // Tension: sustained rise over 4–16 s (multi-scale slope) plus climbing kick density.
+    const rise = 0.5 * (this.fast - at(4)) + 0.3 * (this.fast - at(8)) + 0.2 * (this.fast - at(16))
+    const densRise = clamp01((kicksPerSec - this.density) / 1.5)
+    let tensionT = clamp01(rise * 4 + densRise * 0.4 + (live.energyState === 2 ? 0.45 : 0))
+    if (live.energyState === 3 || live.silenceGate > 0.5) tensionT = 0
+    live.tension += (tensionT - live.tension) * coef(dt, tensionT > live.tension ? 1.5 : 0.6)
+    // Release: a drop discharges the tension; decays over ~10 s.
+    if (dropped) live.release = 1
+    else live.release *= 1 - coef(dt, 10)
+    // Calm: low section energy with little fluctuation, sustained.
+    const calmT = clamp01((0.42 - this.slow) / 0.3) * clamp01(1 - Math.abs(this.fast - this.slow) * 4)
+    live.calm += (calmT - live.calm) * coef(dt, 4)
+    // Section change: the 3 s energy departs strongly from the 20 s mean, or a drop lands.
+    live.sectionAge = this.clock - this.lastChange
+    const novelty = Math.abs(this.fast - this.slow)
+    if (dropped || (novelty > 0.18 && live.sectionAge > 8)) {
+      live.section++
+      this.lastChange = this.clock
+      live.sectionAge = 0
+      // re-centre the slow follower partway so the next section is measured against itself
+      this.slow += (this.fast - this.slow) * 0.35
+    }
+  }
+}
+
 const BAND_INDEX: Record<BandName, number> = { sub: FRAME.SUB, bass: FRAME.BASS, mid: FRAME.MID, high: FRAME.HIGH }
 const BAND_LIST: BandName[] = ['sub', 'bass', 'mid', 'high']
 
@@ -85,6 +157,7 @@ export class FeatureProcessor {
   /** Count of kicks in the last ~2 s for density */
   private kickTimes: number[] = []
   private clock = 0
+  readonly arc = new ArcTracker()
 
   constructor(frameRate: number) {
     this.beat = new BeatTracker(frameRate)
@@ -102,6 +175,7 @@ export class FeatureProcessor {
     this.eShort = this.eMid = this.eLong = 0
     this.eHist = []
     live.energyState = 0
+    this.arc.reset(live)
   }
 
   process(frame: Float32Array, dt: number, tuners: Tuners, live: LiveState): void {
@@ -158,8 +232,12 @@ export class FeatureProcessor {
       if (kickHit && live.bass > 0.05) {
         live.kick = Math.min(1.5, Math.max(live.kick, 0.6 + 0.4 * live.bass) * Math.min(1.6, kickGain))
         this.kickTimes.push(this.clock)
+        live.kickCount++
       }
-      if (snapHit && live.high > 0.05) live.snap = Math.min(1.5, Math.max(live.snap, 0.5 + 0.5 * live.high) * Math.min(1.6, snapGain))
+      if (snapHit && live.high > 0.05) {
+        live.snap = Math.min(1.5, Math.max(live.snap, 0.5 + 0.5 * live.high) * Math.min(1.6, snapGain))
+        live.snapCount++
+      }
       live.kick *= 1 - coef(dt, 0.09 + 0.25 * resp)
       live.snap *= 1 - coef(dt, 0.06 + 0.15 * resp)
     }
@@ -223,7 +301,11 @@ export class FeatureProcessor {
       this.eHist.push(this.eMid)
       if (this.eHist.length > 60) this.eHist.shift()
     }
+    const prevState = live.energyState
     live.energyState = this.classify(dt, live)
+    const dropped = live.energyState === 3 && prevState !== 3
+    if (dropped) live.dropCount++
+    this.arc.push(e, this.kickTimes.length / 2, dropped, dt, live)
 
     // ---------- Glow (bass → brightness/bloom, trailing 50–250 ms) ----------
     const glowT = arrested ? 0 : Math.min(1, live.sub * 0.35 + live.bass * 0.5 + live.kick * 0.3)

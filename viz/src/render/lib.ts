@@ -52,8 +52,32 @@ export const kaleido = Fn(([p, n]: [N, N]) => {
 /** Hash 2D → 1D */
 export const hash21 = Fn(([p]: [N]) => fract(sin(p.x.mul(127.1).add(p.y.mul(311.7))).mul(43758.5453)))
 
-/** Centered, aspect-correct coordinates: y ∈ [-1, 1]. */
-export const centered = () => screenUV.sub(0.5).mul(vec2(U.aspect, 1)).mul(2)
+/** Centered, aspect-correct coordinates: y ∈ [-1, 1] (unmodulated). */
+export const centeredRaw = () => screenUV.sub(0.5).mul(vec2(U.aspect, 1)).mul(2)
+
+/**
+ * Geometry modulation of the scene domain (core/modulation.ts): every fullscreen scene draws its
+ * shapes in this bent space, so the music reshapes the forms themselves —
+ * spread (scale/range), melodic twist (spiral swirl ∝ radius), curve exponent (round ↔ spiky)
+ * and transient shatter (block shards on snares).
+ */
+export const modulateDomain = Fn(([pIn]: [N]) => {
+  const p0 = pIn.div(U.mSpread)
+  const r = length(p0).max(1e-4)
+  const tw = U.mTwist.mul(r.mul(0.9).add(0.15))
+  const c = cos(tw)
+  const s = sin(tw)
+  const p1 = vec2(p0.x.mul(c).sub(p0.y.mul(s)), p0.x.mul(s).add(p0.y.mul(c)))
+  // radial curve: r' = r^e (normalised at r = 1 so the frame keeps its size)
+  const p2 = p1.mul(r.pow(U.mCurve.sub(1)))
+  // shards: blocky offset field re-rolled on each hit
+  const cell = floor(p2.mul(vec2(7, 5))).add(floor(U.time.mul(18)))
+  const shard = vec2(hash21(cell), hash21(cell.add(17.3))).sub(0.5)
+  return p2.add(shard.mul(U.mJitter).mul(0.12))
+})
+
+/** Centered, aspect-correct, music-modulated coordinates: y ∈ [-1, 1] at rest. */
+export const centered = () => modulateDomain(centeredRaw())
 
 export { floor, clamp }
 

@@ -164,7 +164,8 @@ function neonStar(): SceneInstance {
       twist.step(dt)
       const L = bus.live
       if (edges.kick(0.7)) palStep.set(palStep.target + 1)
-      if (edges.bar()) points.set(L.energyState >= 3 ? 16 : L.energyState >= 2 ? 12 : 8)
+      // count modifier: arc energy/tension adds star points on bar lines; drops jump to max
+      if (edges.bar() || bus.mod.explode > 0.95) points.set(Math.round((L.energyState >= 3 ? 12 : L.energyState >= 2 ? 10 : 8) * bus.mod.countMul / 4) * 4)
     },
   )
 }
@@ -337,7 +338,7 @@ function beadMandala(): SceneInstance {
   const edges = new Edges()
   return fsScene(
     (p) => {
-      const q = kaleido(rot2(p, spin.u), float(6))
+      const q = kaleido(rot2(p, spin.u), floor(float(6).mul(U.mCount).clamp(3, 14)))
       const r = length(q).add(1e-3)
       const a = atan(q.y, q.x)
       const u = r.log().mul(6).sub(flow.u.mul(3))
@@ -361,7 +362,7 @@ function beadMandala(): SceneInstance {
       const L = bus.live
       // rotation steps 1/12 turn on every bar line (beat-locked motion)
       if (edges.bar()) spin.set(spin.target + Math.PI / 6)
-      petals.set(4 + Math.round(L.mid * 8))
+      petals.set(Math.round((4 + L.mid * 8) * bus.mod.countMul))
     },
   )
 }

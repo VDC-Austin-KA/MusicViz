@@ -17,6 +17,8 @@ import { FeatureProcessor } from './dsp/processor'
 import { nextKickIndex } from './dsp/offline'
 import { FRAME } from './dsp/features'
 import { HUB_BASE } from '../hub/client'
+import { HubFeatureFeed } from '../hub/features'
+import { isIOS } from '../core/device'
 
 export type SourceKind = 'none' | 'tab' | 'file' | 'hub'
 const HOP = 512
@@ -48,6 +50,10 @@ class AudioEngineImpl {
   /** Frames waiting for the output latency to pass (copies; pool frames go back to the worklet). */
   private delayQ: { at: number; frame: Float32Array }[] = []
   private hubRetry = 0
+  /** Hub-computed analysis (iPhone/Safari, or wherever the local analyser hears silence) */
+  private hubFeed: HubFeatureFeed | null = null
+  private hubProcessor: FeatureProcessor | null = null
+  private localZeroSec = 0
   status: AudioStatus = { source: 'none', label: 'No audio' }
 
   onStatus(fn: Listener): () => void {
@@ -107,9 +113,16 @@ class AudioEngineImpl {
     if (this.delayQ.length > 200) this.delayQ.splice(0, this.delayQ.length - 200)
   }
 
-  private onFrame(frame: Float32Array, dt: number): void {
-    const p = this.processor
-    if (!p || !this.node) return
+  private onFrame(frame: Float32Array, dt: number, viaHub = false): void {
+    if (this.hubFeed && !viaHub) return
+    if (!viaHub && this.status.source === 'hub' && this.media && !this.media.paused && this.media.currentTime > 1) {
+      // Some browsers (iOS/Safari) hand Web Audio pure zeros for live streams. If the element is
+      // clearly playing but the analyser hears digital silence, switch to the hub's analysis.
+      this.localZeroSec = frame[FRAME.RMS] < 1e-7 ? this.localZeroSec + dt : 0
+      if (this.localZeroSec > 2) this.startHubFeed()
+    }
+    const p = viaHub ? this.hubProcessor : this.processor
+    if (!p || (!viaHub && !this.node)) return
     // Effective tuners = user tuners + live rule-chain overrides (no allocation)
     const t = bus.tuners
     const eff = this.eff
@@ -133,6 +146,37 @@ class AudioEngineImpl {
     }
     p.process(frame, dt, eff, bus.live)
     bus.live.active = true
+    bus.analysis.path = viaHub ? 'hub' : 'local'
+  }
+
+  private hubSid = ''
+
+  private startHubFeed(): void {
+    if (this.hubFeed || !this.media || !this.hubSid) return
+    this.hubProcessor ??= new FeatureProcessor(44100 / HOP)
+    this.hubProcessor.reset(bus.live)
+    const el = this.media
+    this.hubFeed = new HubFeatureFeed(this.hubSid, el, () => this.hubOutputDelayMs() / 1000, (f, dt) => this.onFrame(f, dt, true))
+    void this.hubFeed.start()
+  }
+
+  private stopHubFeed(): void {
+    this.hubFeed?.stop()
+    this.hubFeed = null
+    this.localZeroSec = 0
+  }
+
+  /** Output delay for the directly-played element (no Web Audio graph on iOS). */
+  private hubOutputDelayMs(): number {
+    const ctx = this.ctx
+    const out = ctx && !isIOS ? (ctx.outputLatency || 0) + (ctx.baseLatency || 0) : 0
+    return Math.max(-200, Math.min(800, out * 1000 + bus.audioSync.offsetMs))
+  }
+
+  /** Debug info for the meter: analysis source, look-ahead, frame rate. */
+  analysisInfo(): { path: string; leadMs: number; fps: number } {
+    if (this.hubFeed) return { path: this.hubFeed.ready ? 'hub (synced)' : 'hub (connecting)', leadMs: this.hubFeed.leadMs, fps: this.hubFeed.fps }
+    return { path: bus.analysis.path, leadMs: 0, fps: 0 }
   }
 
   private detach(): void {
@@ -153,6 +197,7 @@ class AudioEngineImpl {
     this.kicks = null
     this.delayQ.length = 0
     clearTimeout(this.hubRetry)
+    this.stopHubFeed()
     this.processor?.reset(bus.live)
     bus.live.active = false
   }
@@ -207,26 +252,37 @@ class AudioEngineImpl {
    * (autoplay rules). Reconnects by itself if the stream drops (network change, tunnel blip).
    */
   async openHub(): Promise<void> {
-    const ctx = await this.ensure()
+    // iOS/Safari never feeds live streams into Web Audio (WebKit 231656): play the element
+    // directly there and use the hub's own analysis, aligned to this stream sample-for-sample.
+    const direct = isIOS
+    const ctx = direct ? null : await this.ensure()
+    if (direct) void this.ensure().catch(() => undefined) // still unlock audio for later modes
     this.detach()
     const el = new Audio()
     el.preload = 'none'
     el.setAttribute('playsinline', '')
-    el.src = `${HUB_BASE}/stream.mp3?t=${Date.now()}`
-    const node = ctx.createMediaElementSource(el)
-    node.connect(this.node!)
-    node.connect(ctx.destination)
+    const newSid = () => (this.hubSid = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`)
+    el.src = `${HUB_BASE}/stream.mp3?sid=${newSid()}`
+    if (ctx) {
+      const node = ctx.createMediaElementSource(el)
+      node.connect(this.node!)
+      node.connect(ctx.destination)
+      this.mediaNode = node
+      this.current = node
+    }
     this.media = el
-    this.mediaNode = node
-    this.current = node
     bus.playback.source = 'hub'
     this.setStatus({ source: 'hub', label: 'Home hub', error: undefined, fileName: undefined, analyzing: false })
+    if (direct) this.startHubFeed()
     const reconnect = () => {
       if (this.media !== el || this.status.source !== 'hub') return
       clearTimeout(this.hubRetry)
       this.hubRetry = window.setTimeout(() => {
         if (this.media !== el) return
-        el.src = `${HUB_BASE}/stream.mp3?t=${Date.now()}`
+        const hadFeed = !!this.hubFeed
+        this.stopHubFeed()
+        el.src = `${HUB_BASE}/stream.mp3?sid=${newSid()}`
+        if (hadFeed || direct) this.startHubFeed()
         void el.play().catch(() => undefined)
       }, 1500)
     }

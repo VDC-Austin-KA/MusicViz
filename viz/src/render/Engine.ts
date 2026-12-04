@@ -16,6 +16,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js'
 import { film } from 'three/addons/tsl/display/FilmNode.js'
 import { bus, tuner } from '../core/bus'
+import { MAX_SHOCKS, Modulator } from '../core/modulation'
 import { PALETTES, PALETTE_ALBUM, PALETTE_AUTO, SPECTRAL_INDEX } from '../core/palettes'
 import { U, syncUniforms } from './uniforms'
 import { SCENES } from './scenes'
@@ -54,6 +55,11 @@ export class Engine {
   private fbRot = uniform(0)
   private transition = uniform(0)
   private flash = uniform(0)
+  private foldsU = uniform(1)
+  private punchU = uniform(1)
+  private shakeU = uniform(new Vector2(0, 0))
+  private shockU = Array.from({ length: MAX_SHOCKS }, () => uniform(new Vector2(0, 0)))
+  private modulator = new Modulator()
   private instances = new Map<number, SceneInstance>()
   private slots: Slot[] = []
   private lastSerial = -1
@@ -116,22 +122,39 @@ export class Engine {
     r.setAnimationLoop(() => this.frame())
   }
 
-  /** Feedback pass: scene (kaleido-folded) max-blended over the zoomed/rotated previous frame. */
+  /**
+   * Feedback pass: the scene is sampled through the structural layer — camera punch/shake,
+   * beat shockwave lens rings and symmetry folds — then max-blended over the zoomed/rotated
+   * previous frame. While frozen (silence) the previous frame is held exactly.
+   */
   private buildFeedback(): void {
     this.fbSceneTex = texture(this.sceneRT.texture)
     this.fbPrevTex = texture(this.fbRT[1].texture)
     const mat = new MeshBasicNodeMaterial()
-    const folded = Fn(() => {
+    const warped = Fn(() => {
       const st = uv()
-      const p = st.sub(0.5).mul(vec2(U.aspect, 1))
-      const n = U.folds
-      const r = length(p)
+      // aspect-correct centred space
+      let p: N = st.sub(0.5).mul(vec2(U.aspect, 1))
+      // camera punch (zoom spring) + shake
+      p = p.div(this.punchU).add(this.shakeU)
+      // shockwave lens rings: displace radially around each expanding ring
+      const r = length(p).max(1e-4)
+      let disp: N = float(0)
+      for (const sh of this.shockU) {
+        const d = r.sub(sh.x)
+        disp = disp.add(sh.y.mul(d).mul(d.mul(d).div(0.006).negate().exp()))
+      }
+      p = p.mul(float(1).sub(disp.mul(1.6).div(r)))
+      // symmetry folds: max(user folds, music folds)
+      const n = max(U.folds, this.foldsU)
       const seg = TWO_PI.div(n)
       const a0 = atan(p.y, p.x).add(PI).add(U.simTime.mul(0.05))
       const a = abs(mod(a0, seg).sub(seg.mul(0.5)))
-      const q = vec2(cos(a), sin(a)).mul(r).div(vec2(U.aspect, 1)).add(0.5)
-      const useFold = smoothstep(1.2, 1.8, n)
-      return mix(st, q, useFold)
+      const q = vec2(cos(a), sin(a)).mul(length(p))
+      const pf = mix(p, q, smoothstep(1.2, 1.8, n))
+      // mirror-repeat so zooming out never shows clamped edges
+      const uvq = pf.div(vec2(U.aspect, 1)).add(0.5)
+      return abs(mod(uvq.add(1), 2).sub(1))
     })()
     const prevUv = Fn(() => {
       const st = uv().sub(0.5)
@@ -140,11 +163,11 @@ export class Engine {
       const rp = vec2(st.x.mul(c).sub(st.y.mul(s)), st.x.mul(s).add(st.y.mul(c)))
       return rp.div(this.fbZoom).add(0.5)
     })()
-    const cur = this.fbSceneTex.sample(folded)
+    const cur = this.fbSceneTex.sample(warped).rgb.mul(U.mFreeze.oneMinus())
     const prev = this.fbPrevTex.sample(prevUv)
     // persistence; transitions temporarily raise it so scene changes morph through the feedback
-    const k = max(this.persist, this.transition.mul(0.94))
-    mat.colorNode = vec4(max(cur.rgb as N, prev.rgb.mul(k) as N) as N, 1)
+    const k = max(max(this.persist, this.transition.mul(0.94)), U.mFreeze)
+    mat.colorNode = vec4(max(cur as N, prev.rgb.mul(k) as N) as N, 1)
     this.fbQuad = new QuadMesh(mat)
   }
 
@@ -159,11 +182,12 @@ export class Engine {
       // arrest: suspended frame collapses to high-contrast darkness
       const lum = c2.dot(vec3(0.2126, 0.7152, 0.0722))
       const arrested = c2.mul(smoothstep(0.15, 0.9, lum)).mul(0.55)
-      const c3 = mix(c2, arrested, U.silence.mul(0.85))
+      const c3 = mix(c2, arrested, U.silence.mul(0.3))
       const vig = float(1).sub(screenUV.sub(0.5).length().mul(1.1).pow(2.2).mul(0.85))
-      const flashed = c3.add(c3.mul(this.flash).mul(0.6))
+      const flashed = c3.add(c3.mul(this.flash).mul(0.18))
       // World A: hue drifts at most ±20° (STYLE.md §2); World B palettes cycle themselves
-      return vec4(hue(flashed.mul(vig), sin(U.hueRot.mul(0.5)).mul(0.35).mul(U.world.oneMinus())), 1)
+      // + harmonic hue: the key centre (circle of fifths) steers colour
+      return vec4(hue(flashed.mul(vig), sin(U.hueRot.mul(0.5)).mul(0.35).mul(U.world.oneMinus()).add(U.mHue)), 1)
     })()
     const gradedTex = convertToTexture(graded)
     this.bloomNode = bloom(gradedTex, 1, 0.55, 0.45)
@@ -302,8 +326,11 @@ export class Engine {
 
     // ---- music-driven simulation clock ----
     const intensity = tuner('intensity')
+    // ---- geometry modifiers from music data + song arc ----
+    const M = this.modulator.update(L, bus.tuners.mods, dt)
+    bus.mod = M
     let speed: number
-    if (L.active) speed = (0.35 + 1.4 * L.energy * intensity) * (1 - 0.65 * L.viscosity) * (1 - L.silenceGate)
+    if (L.active) speed = (0.35 + 1.0 * L.energy * intensity) * (0.4 + 0.6 * M.speed) * (1 - 0.5 * L.viscosity) * (1 - L.silenceGate)
     else {
       speed = 0.3 // idle ambient drift (no audio linked yet)
       L.viscosity += (0.8 - L.viscosity) * dt
@@ -327,21 +354,31 @@ export class Engine {
     // ---- post parameters ----
     const fbScale = SCENES[this.activeIndex]?.feedback ?? 1
     const persistence = tuner('persistence') * fbScale
-    this.persist.value = L.silenceGate > 0.5 ? 0.985 : persistence
-    this.fbZoom.value = L.silenceGate > 0.5 ? 1 : 1.002 + 0.012 * L.glow * tuner('warp') + 0.006 * L.kick
-    this.fbRot.value = L.silenceGate > 0.5 ? 0 : L.pitchSlope * tuner('pitchBend') * 0.004
-    this.exposure.value = 0.8 + L.glow * 0.35
+    const frozen = M.freeze > 0.5
+    // drops: trails stretch and burst outward for the explosion
+    this.persist.value = Math.min(0.97, persistence + 0.2 * M.explode + 0.08 * L.tension)
+    this.fbZoom.value = frozen ? 1 : 1.002 + 0.008 * (M.amp - 0.5) * tuner('warp') + 0.03 * M.explode + 0.006 * L.tension
+    this.fbRot.value = frozen ? 0 : (L.pitchSlope * tuner('pitchBend') * 0.006 + M.twist * 0.004)
+    this.foldsU.value = M.folds
+    this.punchU.value = M.punchZoom
+    this.shakeU.value.set(M.shakeX, M.shakeY)
+    for (let i = 0; i < MAX_SHOCKS; i++) {
+      const sh = M.shocks[i]
+      this.shockU[i].value.set(sh ? sh.radius : 0, sh ? sh.strength * 0.06 : 0)
+    }
+    // brightness is a minor channel: geometry carries the music
+    this.exposure.value = 0.92 + L.glow * 0.08
     this.saturationU.value = tuner('saturation') * (0.75 + 0.35 * L.world + 0.2 * L.energy) * (1 - 0.35 * L.silenceGate)
     this.contrastU.value = tuner('contrast') * (1 + 0.25 * L.silenceGate)
     // flash limiter: ≤3 large flashes per second (photosensitivity)
     while (this.flashTimes.length && now - this.flashTimes[0] > 1000) this.flashTimes.shift()
-    if (L.kick > 0.85 && this.flash.value < 0.2 && this.flashTimes.length < 3) {
+    if ((L.kick > 0.95 || M.explode > 0.98) && this.flash.value < 0.2 && this.flashTimes.length < 3) {
       this.flash.value = Math.min(1, L.kick)
       this.flashTimes.push(now)
     }
     this.flash.value *= Math.exp(-dt / 0.12)
     const bloomBase = tuner('bloom')
-    this.bloomNode.strength.value = bloomBase * (0.3 + 0.35 * L.glow + 0.4 * this.transition.value + 0.25 * this.flash.value)
+    this.bloomNode.strength.value = bloomBase * (0.35 + 0.1 * L.glow + 0.4 * this.transition.value + 0.15 * this.flash.value + 0.3 * M.explode)
     this.bloomNode.threshold.value = 0.8 - 0.2 * L.world
     this.bloomNode.radius.value = 0.35 + 0.25 * L.world
     this.caStrength.value = 0.04 + 0.3 * L.snap + 0.25 * this.flash.value + 0.08 * L.high
@@ -349,7 +386,12 @@ export class Engine {
 
     // ---- scenes ----
     const active = this.slots.find((s) => s.dir === 1)
-    if (active?.inst.camera) active.inst.camera(this.camera, L.simTime)
+    if (active?.inst.camera) {
+      active.inst.camera(this.camera, L.simTime)
+      // 3D scenes: melodic twist rolls the camera, spread pulls it back / in
+      this.camera.rotateZ(M.twist * 0.25)
+      this.camera.position.multiplyScalar(1 / Math.max(0.5, M.spread))
+    }
     for (const s of this.slots) {
       s.inst.update?.(dt)
       if (s.fade > 0) s.inst.compute?.(this.renderer)

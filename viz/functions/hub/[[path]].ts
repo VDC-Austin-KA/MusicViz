@@ -24,7 +24,7 @@ interface Ctx {
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 
-const ALLOWED = /^\/(stream\.mp3|api\/(status|events|player\/[a-z_]+|library\/playlists|context\/tracks|search\/[a-z]+))$/
+const ALLOWED = /^\/(stream\.mp3|features|api\/(status|stream-info|events|player\/[a-z_]+|library\/playlists|context\/tracks|search\/[a-z]+))$/
 
 export async function onRequest({ request, env, params }: Ctx): Promise<Response> {
   const team = (env.ACCESS_TEAM_DOMAIN || '').replace(/^https?:\/\//, '').replace(/\/$/, '')

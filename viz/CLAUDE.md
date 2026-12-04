@@ -69,7 +69,8 @@ and register it in `src/render/scenes/index.ts`.
 | Pitch / centroid | `uPitch`, `uPitchSlope`, `uCentroid` | flow direction, torque, hue rotation |
 | Flux / beat | `uFlux`, `uBeatPhase` | onsets, beat-locked motion |
 | State | `uEnergyState` 0..3 | ambient / groove / build / drop physics |
-| Silence | `uSilenceGate` | instant arrest |
+| Silence | `uSilenceGate`, `mFreeze` | instant freeze (feedback holds the frame) |
+| Song arc + events | `m*` uniforms from `core/modulation.ts` | geometry modifiers (see docs/REACTIVITY.md); brightness is a minor channel |
 
 ## Commands
 
@@ -87,7 +88,9 @@ KA asked for no Spotify Web API. Two media paths:
 - **Home hub (primary, phones/car):** go-librespot on KA's home computer is a Spotify Connect
   speaker ("Ackerworks Viz", Premium required, paired via device auth). It writes PCM to a FIFO;
   `hub/server.mjs` paces it in real time, encodes MP3 and serves `/stream.mp3`. The browser plays
-  that stream and analyzes it locally, so visuals are locked to what is heard; `AudioEngine`
+  that stream; the hub also analyzes the same PCM and streams sample-stamped frames (`/features`,
+  `/api/stream-info?sid=`) that iPhone/Safari replay against `audio.currentTime` (see docs/REACTIVITY.md).
+  Other browsers analyze locally, so visuals are locked to what is heard; `AudioEngine`
   delays frames by `outputLatency` (+ user offset) for Bluetooth/CarPlay. Reached through a
   Cloudflare Tunnel (`hub.ackerworks.com`, Access service-auth) via the `/hub/*` Pages Function.
   The site and the hub stream are public by KA's decision (2026-12-04); hub.ackerworks.com itself only

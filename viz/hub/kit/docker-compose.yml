@@ -31,6 +31,7 @@ services:
         import path from 'node:path'
         import { spawn, spawnSync } from 'node:child_process'
         import { accessKeyFetcher, verifyAccessJwt } from './access.mjs'
+        import { HubAnalyzer, Mp3Clock, RECORD_BYTES } from './analysis.mjs'
 
         const env = process.env
         const PORT = Number(env.PORT || 8080)
@@ -273,6 +274,10 @@ services:
         const BACKLOG_MAX = Math.round(((MP3_KBPS * 1000) / 8) * BACKLOG_SEC)
         let encoder = null
         let localOut = null
+        const analyzer = new HubAnalyzer(RATE)
+        const mp3Clock = new Mp3Clock(MP3_KBPS, RATE)
+        /** stream id → first input sample of that listener's MP3 (for browser-side feature alignment) */
+        const streamStarts = new Map()
 
         function startEncoder() {
           encoder = spawn('ffmpeg', [
@@ -281,7 +286,11 @@ services:
             '-c:a', 'libmp3lame', '-b:a', `$${MP3_KBPS}k`, '-write_xing', '0', '-flush_packets', '1',
             '-f', 'mp3', 'pipe:1',
           ], { stdio: ['pipe', 'pipe', 'inherit'] })
+          mp3Clock.reset(analyzer.samples)
+          backlog = []
+          backlogBytes = 0
           encoder.stdout.on('data', (chunk) => {
+            mp3Clock.add(chunk.length)
             backlog.push(chunk)
             backlogBytes += chunk.length
             while (backlogBytes > BACKLOG_MAX && backlog.length > 1) backlogBytes -= backlog.shift().length
@@ -335,6 +344,7 @@ services:
             chunk = Buffer.alloc(n)
           }
           sentFrames += due
+          analyzer.push(chunk)
           if (encoder?.stdin.writable) encoder.stdin.write(chunk)
           if (localOut?.stdin.writable) localOut.stdin.write(chunk)
         }, TICK_MS)
@@ -470,12 +480,31 @@ services:
                 'icy-name': DEVICE_NAME,
               })
               if (req.method === 'HEAD') return res.end()
+              const sid = (url.searchParams.get('sid') || '').slice(0, 64)
+              if (sid) {
+                streamStarts.set(sid, mp3Clock.sampleAtByte(mp3Clock.bytes - backlogBytes))
+                if (streamStarts.size > 200) streamStarts.delete(streamStarts.keys().next().value)
+              }
               for (const c of backlog) res.write(c)
               clients.add(res)
               req.on('close', () => clients.delete(res))
               return
             }
             if (p === '/api/status') return json(res, 200, await status())
+            if (p === '/api/stream-info') {
+              const start = streamStarts.get(url.searchParams.get('sid') || '')
+              if (start === undefined) return json(res, 404, { error: 'unknown-stream' })
+              return json(res, 200, { startSample: start, rate: RATE, nowSample: analyzer.samples, recordBytes: RECORD_BYTES })
+            }
+            if (p === '/features' && req.method === 'GET') {
+              res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no', 'x-record-bytes': String(RECORD_BYTES) })
+              const off = analyzer.subscribe((chunk) => {
+                if (res.writableLength > 2_000_000) return res.destroy()
+                res.write(chunk)
+              })
+              req.on('close', off)
+              return
+            }
             if (p === '/api/events') {
               res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
               res.write(`data: $${JSON.stringify({ type: 'hello', data: await status() })}\n\n`)
@@ -549,9 +578,9 @@ services:
         COPY <<'HUB_ACCESS_EOF' /app/access.mjs
         /** Cloudflare Access JWT verification (RS256; keys from https://<team>/cdn-cgi/access/certs). */
         import crypto from 'node:crypto'
-        
+
         const b64u = (s) => Buffer.from(s, 'base64url')
-        
+
         /** Returns kid → KeyObject lookups, refreshing the team's certs hourly or on an unknown kid. */
         export function accessKeyFetcher(team) {
           let keys = new Map()
@@ -566,7 +595,7 @@ services:
             return keys.get(kid)
           }
         }
-        
+
         export async function verifyAccessJwt(jwt, aud, keyFor) {
           if (!jwt || !aud || !keyFor) return false
           const [h, p, sig] = jwt.split('.')
@@ -587,6 +616,346 @@ services:
           return auds.includes(aud) && typeof claims.exp === 'number' && claims.exp > now && (!claims.nbf || claims.nbf <= now + 60)
         }
         HUB_ACCESS_EOF
+        COPY <<'HUB_ANALYSIS_EOF' /app/analysis.mjs
+        /**
+         * Hub-side music analysis. Runs the same FFT + feature extraction as the browser worklet on the
+         * exact PCM that goes into the MP3 encoder, and streams compact feature frames stamped with
+         * their sample index. Browsers align them to the MP3 they are playing (via the stream's start
+         * sample), so visuals stay locked to the sound on every device — including iPhone Safari, which
+         * never passes live streams into Web Audio analysers.
+         *
+         * Wire format (/features), little-endian, RECORD_BYTES per frame:
+         *   f64 sampleIndex (end of the 4096-sample window) · f32 × 24 (FRAME[0..23]) · u8 × 64 spectrum
+         */
+        import { FFT, FRAME, SPECTRUM_BINS, analyzeFrame, createFeatureContext } from './dsp.mjs'
+
+        export const FFT_SIZE = 4096
+        export const HOP = 512
+        export const HEAD_FLOATS = FRAME.SPECTRUM // 24
+        export const RECORD_BYTES = 8 + HEAD_FLOATS * 4 + SPECTRUM_BINS
+
+        export class HubAnalyzer {
+          constructor(rate = 44100, backlogSec = 4) {
+            this.rate = rate
+            this.ring = new Float32Array(FFT_SIZE)
+            this.linear = new Float32Array(FFT_SIZE)
+            this.re = new Float32Array(FFT_SIZE)
+            this.im = new Float32Array(FFT_SIZE)
+            this.mag = new Float32Array(FFT_SIZE / 2)
+            this.out = new Float32Array(FRAME.LENGTH)
+            this.fft = new FFT(FFT_SIZE)
+            this.ctx = createFeatureContext(rate, FFT_SIZE)
+            this.write = 0
+            this.sinceHop = 0
+            /** total stereo sample frames analyzed (same counter the encoder input uses) */
+            this.samples = 0
+            this.backlog = []
+            this.backlogMax = Math.ceil((backlogSec * rate) / HOP)
+            this.listeners = new Set()
+          }
+
+          /** Feed s16le stereo PCM (exactly what the encoder receives). Returns encoded records. */
+          push(buf) {
+            const frames = buf.length >> 2
+            const records = []
+            for (let i = 0; i < frames; i++) {
+              const l = buf.readInt16LE(i * 4)
+              const r = buf.readInt16LE(i * 4 + 2)
+              this.ring[this.write] = (l + r) / 65536
+              this.write = (this.write + 1) & (FFT_SIZE - 1)
+              this.samples++
+              if (++this.sinceHop >= HOP) {
+                this.sinceHop = 0
+                const w = this.write
+                this.linear.set(this.ring.subarray(w), 0)
+                this.linear.set(this.ring.subarray(0, w), FFT_SIZE - w)
+                this.fft.magnitudes(this.linear, this.re, this.im, this.mag)
+                analyzeFrame(this.linear, this.mag, this.ctx, this.out)
+                records.push(encodeRecord(this.samples, this.out))
+              }
+            }
+            if (records.length) {
+              for (const rec of records) this.backlog.push(rec)
+              if (this.backlog.length > this.backlogMax) this.backlog.splice(0, this.backlog.length - this.backlogMax)
+              const chunk = Buffer.concat(records)
+              for (const fn of this.listeners) fn(chunk)
+            }
+            return records
+          }
+
+          subscribe(fn) {
+            if (this.backlog.length) fn(Buffer.concat(this.backlog))
+            this.listeners.add(fn)
+            return () => this.listeners.delete(fn)
+          }
+        }
+
+        export function encodeRecord(sampleIndex, frame) {
+          const b = Buffer.alloc(RECORD_BYTES)
+          b.writeDoubleLE(sampleIndex, 0)
+          for (let i = 0; i < HEAD_FLOATS; i++) b.writeFloatLE(frame[i], 8 + i * 4)
+          const o = 8 + HEAD_FLOATS * 4
+          for (let i = 0; i < SPECTRUM_BINS; i++) b[o + i] = Math.max(0, Math.min(255, Math.round(frame[FRAME.SPECTRUM + i] * 255)))
+          return b
+        }
+
+        /**
+         * Maps MP3 output bytes to encoder-input samples (CBR). LAME + decoder add ~1105 samples of delay;
+         * a browser that starts mid-stream resyncs on the next frame header (≤ 1152 samples / 26 ms).
+         */
+        export class Mp3Clock {
+          constructor(kbps, rate = 44100) {
+            this.bytesPerSec = (kbps * 1000) / 8
+            this.rate = rate
+            this.bytes = 0
+            this.originSample = 0
+          }
+          /** encoder (re)started when `samples` PCM frames had already been produced */
+          reset(samples) {
+            this.bytes = 0
+            this.originSample = samples
+          }
+          add(n) {
+            this.bytes += n
+          }
+          sampleAtByte(byte) {
+            return this.originSample + Math.round((byte / this.bytesPerSec) * this.rate) - 1105
+          }
+        }
+        HUB_ANALYSIS_EOF
+        COPY <<'HUB_DSP_EOF' /app/dsp.mjs
+        // src/audio/dsp/fft.ts
+        /** In-place iterative radix-2 complex FFT with precomputed twiddles and bit reversal. Pure. */
+        var FFT = class {
+        	size;
+        	cos;
+        	sin;
+        	rev;
+        	window;
+        	constructor(size) {
+        		if ((size & size - 1) !== 0 || size < 2) throw new Error("FFT size must be a power of two");
+        		this.size = size;
+        		this.cos = new Float32Array(size / 2);
+        		this.sin = new Float32Array(size / 2);
+        		for (let i = 0; i < size / 2; i++) {
+        			this.cos[i] = Math.cos(-2 * Math.PI * i / size);
+        			this.sin[i] = Math.sin(-2 * Math.PI * i / size);
+        		}
+        		this.rev = new Uint32Array(size);
+        		const bits = Math.log2(size);
+        		for (let i = 0; i < size; i++) {
+        			let r = 0;
+        			for (let b = 0; b < bits; b++) r |= (i >> b & 1) << bits - 1 - b;
+        			this.rev[i] = r;
+        		}
+        		this.window = new Float32Array(size);
+        		for (let i = 0; i < size; i++) this.window[i] = .5 - .5 * Math.cos(2 * Math.PI * i / (size - 1));
+        	}
+        	/** Transform (re, im) in place. */
+        	transform(re, im) {
+        		const n = this.size;
+        		for (let i = 0; i < n; i++) {
+        			const j = this.rev[i];
+        			if (j > i) {
+        				let t = re[i];
+        				re[i] = re[j];
+        				re[j] = t;
+        				t = im[i];
+        				im[i] = im[j];
+        				im[j] = t;
+        			}
+        		}
+        		for (let len = 2; len <= n; len <<= 1) {
+        			const half = len >> 1;
+        			const step = n / len;
+        			for (let i = 0; i < n; i += len) for (let j = 0, k = 0; j < half; j++, k += step) {
+        				const wr = this.cos[k];
+        				const wi = this.sin[k];
+        				const a = i + j;
+        				const b = a + half;
+        				const xr = re[b] * wr - im[b] * wi;
+        				const xi = re[b] * wi + im[b] * wr;
+        				re[b] = re[a] - xr;
+        				im[b] = im[a] - xi;
+        				re[a] += xr;
+        				im[a] += xi;
+        			}
+        		}
+        	}
+        	/**
+        	* Windowed magnitude spectrum of a real signal. `out` must have length size/2.
+        	* Magnitudes are normalized so a full-scale sine reads ≈1.
+        	*/
+        	magnitudes(signal, re, im, out) {
+        		const n = this.size;
+        		for (let i = 0; i < n; i++) {
+        			re[i] = signal[i] * this.window[i];
+        			im[i] = 0;
+        		}
+        		this.transform(re, im);
+        		const scale = 4 / n;
+        		for (let i = 0; i < n / 2; i++) out[i] = Math.hypot(re[i], im[i]) * scale;
+        	}
+        };
+        // src/audio/dsp/features.ts
+        /**
+        * Per-frame spectral feature extraction (pure). Runs inside the AudioWorklet and in tests.
+        */
+        const FRAME = {
+        	SUB: 0,
+        	BASS: 1,
+        	MID: 2,
+        	HIGH: 3,
+        	RMS: 4,
+        	PEAK: 5,
+        	FLUX: 6,
+        	BASS_FLUX: 7,
+        	HIGH_FLUX: 8,
+        	CENTROID: 9,
+        	PITCH_HZ: 10,
+        	PITCH_CONF: 11,
+        	CHROMA: 12,
+        	SPECTRUM: 24,
+        	LENGTH: 88
+        };
+        const SPECTRUM_BINS = 64;
+        const BAND_EDGES = {
+        	sub: [20, 60],
+        	bass: [60, 250],
+        	mid: [250, 2e3],
+        	high: [2e3, 16e3]
+        };
+        function createFeatureContext(sampleRate, fftSize) {
+        	const half = fftSize / 2;
+        	const binHz = sampleRate / fftSize;
+        	const specEdges = /* @__PURE__ */ new Uint16Array(65);
+        	const fLo = 25;
+        	const fHi = Math.min(16e3, sampleRate / 2 - binHz);
+        	for (let i = 0; i <= 64; i++) {
+        		const f = fLo * Math.pow(fHi / fLo, i / 64);
+        		specEdges[i] = Math.max(1, Math.min(half - 1, Math.round(f / binHz)));
+        	}
+        	for (let i = 1; i <= 64; i++) if (specEdges[i] <= specEdges[i - 1]) specEdges[i] = Math.min(half - 1, specEdges[i - 1] + 1);
+        	const binPitchClass = new Int8Array(half).fill(-1);
+        	for (let i = 1; i < half; i++) {
+        		const f = i * binHz;
+        		if (f < 60 || f > 5e3) continue;
+        		const midi = 69 + 12 * Math.log2(f / 440);
+        		binPitchClass[i] = (Math.round(midi) % 12 + 12) % 12;
+        	}
+        	return {
+        		sampleRate,
+        		fftSize,
+        		prevMag: new Float32Array(half),
+        		specEdges,
+        		binPitchClass,
+        		hps: new Float32Array(half)
+        	};
+        }
+        function bandRms(mag, binHz, lo, hi) {
+        	const a = Math.max(1, Math.floor(lo / binHz));
+        	const b = Math.min(mag.length - 1, Math.ceil(hi / binHz));
+        	let s = 0;
+        	for (let i = a; i <= b; i++) s += mag[i] * mag[i];
+        	return Math.sqrt(s / Math.max(1, b - a + 1)) * Math.sqrt(b - a + 1);
+        }
+        /**
+        * Harmonic Product Spectrum pitch estimate between 70 Hz and 1400 Hz with parabolic refinement.
+        * Returns [hz, confidence].
+        */
+        function hpsPitch(mag, sampleRate, fftSize, scratch) {
+        	const binHz = sampleRate / fftSize;
+        	const lo = Math.max(2, Math.floor(70 / binHz));
+        	const hi = Math.min(Math.floor(mag.length / 4) - 1, Math.ceil(1400 / binHz));
+        	let best = -1;
+        	let bestV = 0;
+        	let total = 0;
+        	for (let i = lo; i <= hi; i++) {
+        		const v = mag[i] * mag[i * 2] * mag[i * 3] * (.5 + mag[i * 4]);
+        		scratch[i] = v;
+        		total += v;
+        		if (v > bestV) {
+        			bestV = v;
+        			best = i;
+        		}
+        	}
+        	if (best < 0 || bestV <= 1e-12) return [0, 0];
+        	const half = Math.round(best / 2);
+        	if (half >= lo && scratch[half] > bestV * .35) best = half;
+        	const y0 = scratch[best - 1] ?? 0;
+        	const y1 = scratch[best];
+        	const y2 = scratch[best + 1] ?? 0;
+        	const denom = y0 - 2 * y1 + y2;
+        	const delta = denom !== 0 ? Math.max(-.5, Math.min(.5, .5 * (y0 - y2) / denom)) : 0;
+        	const hz = (best + delta) * binHz;
+        	const mean = total / (hi - lo + 1);
+        	return [hz, Math.max(0, Math.min(1, (y1 / (mean + 1e-12) - 3) / 30))];
+        }
+        /** Analyze one frame. `time` is the most recent fftSize samples; `mag` is its magnitude spectrum. */
+        function analyzeFrame(time, mag, ctx, out) {
+        	const binHz = ctx.sampleRate / ctx.fftSize;
+        	out[FRAME.SUB] = bandRms(mag, binHz, BAND_EDGES.sub[0], BAND_EDGES.sub[1]);
+        	out[FRAME.BASS] = bandRms(mag, binHz, BAND_EDGES.bass[0], BAND_EDGES.bass[1]);
+        	out[FRAME.MID] = bandRms(mag, binHz, BAND_EDGES.mid[0], BAND_EDGES.mid[1]);
+        	out[FRAME.HIGH] = bandRms(mag, binHz, BAND_EDGES.high[0], BAND_EDGES.high[1]);
+        	const tail = Math.min(time.length, 1024);
+        	let s = 0;
+        	let pk = 0;
+        	for (let i = time.length - tail; i < time.length; i++) {
+        		const v = time[i];
+        		s += v * v;
+        		const a = v < 0 ? -v : v;
+        		if (a > pk) pk = a;
+        	}
+        	out[FRAME.RMS] = Math.sqrt(s / tail);
+        	out[FRAME.PEAK] = pk;
+        	const prev = ctx.prevMag;
+        	let flux = 0;
+        	let bassFlux = 0;
+        	let highFlux = 0;
+        	let num = 0;
+        	let den = 0;
+        	const bassHi = Math.ceil(250 / binHz);
+        	const highLo = Math.floor(2e3 / binHz);
+        	for (let i = 1; i < mag.length; i++) {
+        		const m = Math.log1p(mag[i] * 100);
+        		const d = m - prev[i];
+        		if (d > 0) {
+        			flux += d;
+        			if (i <= bassHi) bassFlux += d;
+        			else if (i >= highLo) highFlux += d;
+        		}
+        		prev[i] = m;
+        		num += i * binHz * mag[i];
+        		den += mag[i];
+        	}
+        	out[FRAME.FLUX] = flux / mag.length;
+        	out[FRAME.BASS_FLUX] = bassFlux / Math.max(1, bassHi);
+        	out[FRAME.HIGH_FLUX] = highFlux / Math.max(1, mag.length - highLo);
+        	out[FRAME.CENTROID] = den > 1e-9 ? num / den : 0;
+        	const [hz, conf] = hpsPitch(mag, ctx.sampleRate, ctx.fftSize, ctx.hps);
+        	out[FRAME.PITCH_HZ] = hz;
+        	out[FRAME.PITCH_CONF] = conf;
+        	for (let c = 0; c < 12; c++) out[FRAME.CHROMA + c] = 0;
+        	for (let i = 1; i < mag.length; i++) {
+        		const pc = ctx.binPitchClass[i];
+        		if (pc >= 0) out[FRAME.CHROMA + pc] += mag[i] * mag[i];
+        	}
+        	let cmax = 1e-12;
+        	for (let c = 0; c < 12; c++) cmax = Math.max(cmax, out[FRAME.CHROMA + c]);
+        	for (let c = 0; c < 12; c++) out[FRAME.CHROMA + c] /= cmax;
+        	for (let b = 0; b < 64; b++) {
+        		const a = ctx.specEdges[b];
+        		const e = Math.max(a + 1, ctx.specEdges[b + 1]);
+        		let m = 0;
+        		for (let i = a; i < e; i++) if (mag[i] > m) m = mag[i];
+        		const db = 20 * Math.log10(m + 1e-9);
+        		out[FRAME.SPECTRUM + b] = Math.max(0, Math.min(1, (db + 80) / 70));
+        	}
+        	return out;
+        }
+        export { FFT, FRAME, SPECTRUM_BINS, analyzeFrame, createFeatureContext };
+        HUB_DSP_EOF
         ENV HUB_DATA=/data PORT=8080
         VOLUME /data
         EXPOSE 8080
