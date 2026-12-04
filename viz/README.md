@@ -32,6 +32,8 @@ Cloudflare Pages project `ackerworks-viz` builds `viz/` from `main` (see [docs/D
 The `/hub/*` Pages Function needs:
 - vars `HUB_ORIGIN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`
 - secrets `HUB_ACCESS_CLIENT_ID`, `HUB_ACCESS_CLIENT_SECRET`
-- Cloudflare Access on `viz.ackerworks.com` (owner only) and on `hub.ackerworks.com` (service token)
+- Cloudflare Access on `hub.ackerworks.com` (service token only, so the hub is reachable only via the site)
 
-Without these, the site still works with the embed and files, and the hub section shows as not connected.
+The whole site is public, including the hub stream (KA's choice): any visitor can play the hub and
+control what it plays. Optional `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` make `/hub/*` require an Access
+login again. Without the hub settings the hub section shows as not connected and everything else works.
