@@ -2,9 +2,11 @@
  * /hub/* → the home hub (Docker on KA's home computer, published through a Cloudflare Tunnel at
  * HUB_ORIGIN and protected there by Cloudflare Access with a service token).
  *
- * The site itself sits behind Cloudflare Access; this Function re-verifies the visitor's Access
- * JWT (fail closed) before forwarding, so the stream can never be reached anonymously, even if
- * Access were misconfigured. Streams (/stream.mp3, /api/events) are passed through unbuffered.
+ * The site is public; only /hub/* is behind Cloudflare Access (owner sign-in, path-scoped app).
+ * This Function re-verifies the visitor's Access JWT (fail closed) before forwarding, so the hub
+ * (KA's own Spotify) can never be driven or streamed anonymously, even if Access were
+ * misconfigured. /hub/login is the top-level sign-in entry: Access shows its login there, then we
+ * bounce back to the app. Streams (/stream.mp3, /api/events) are passed through unbuffered.
  */
 import { verifyAccess } from '../_lib/access'
 
@@ -30,10 +32,10 @@ export async function onRequest({ request, env, params }: Ctx): Promise<Response
   const team = (env.ACCESS_TEAM_DOMAIN || '').replace(/^https?:\/\//, '').replace(/\/$/, '')
   if (!team || !env.ACCESS_AUD) return json(403, { error: 'access-not-configured' })
   if (!(await verifyAccess(request.headers.get('cf-access-jwt-assertion'), team, env.ACCESS_AUD))) return json(403, { error: 'forbidden' })
-  if (!env.HUB_ORIGIN) return json(503, { error: 'hub-not-configured' })
-
   const segs = Array.isArray(params.path) ? params.path : params.path ? [params.path] : []
   const path = `/${segs.join('/')}`
+  if (path === '/login') return Response.redirect(new URL('/?hub=owner', request.url).toString(), 302)
+  if (!env.HUB_ORIGIN) return json(503, { error: 'hub-not-configured' })
   if (!ALLOWED.test(path)) return json(404, { error: 'not-found' })
 
   const url = new URL(request.url)

@@ -32,6 +32,8 @@ Cloudflare Pages project `ackerworks-viz` builds `viz/` from `main` (see [docs/D
 The `/hub/*` Pages Function needs:
 - vars `HUB_ORIGIN`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`
 - secrets `HUB_ACCESS_CLIENT_ID`, `HUB_ACCESS_CLIENT_SECRET`
-- Cloudflare Access on `viz.ackerworks.com` (owner only) and on `hub.ackerworks.com` (service token)
+- Cloudflare Access on the path `viz.ackerworks.com/hub` (owner sign-in; the rest of the site is public) and on `hub.ackerworks.com` (service token only)
 
-Without these, the site still works with the embed and files, and the hub section shows as not connected.
+The site is public: anyone can use the visualizer with files or tab audio. The home hub streams the
+owner's own Spotify, so it is owner-only (Library → Owner sign-in). Without these settings the hub
+section shows as not connected and everything else works.

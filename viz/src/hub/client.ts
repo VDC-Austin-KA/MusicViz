@@ -9,6 +9,8 @@ import { bus } from '../core/bus'
 import { paletteFromArt } from '../spotify/embed'
 
 export const HUB_BASE = '/hub'
+/** Top-level navigation target that triggers the Cloudflare Access owner sign-in. */
+export const HUB_LOGIN_URL = `${HUB_BASE}/login`
 
 export interface HubTrack {
   uri: string
@@ -66,6 +68,7 @@ class HubClient {
   private es: EventSource | null = null
   private poll = 0
   private lastCover = ''
+  private forbiddenAt = -Infinity
 
   on(fn: Listener): () => void {
     this.listeners.add(fn)
@@ -99,9 +102,14 @@ class HubClient {
   }
 
   async refresh(): Promise<HubStatus | null> {
+    // Public visitors: Access answers /hub/* with a redirect to its login page. Back off then.
+    if (this.state.availability === 'forbidden' && performance.now() - this.forbiddenAt < 60_000) return null
     try {
-      const r = await fetch(`${HUB_BASE}/api/status`, { cache: 'no-store' })
-      if (r.status === 403) return this.fail('forbidden')
+      const r = await fetch(`${HUB_BASE}/api/status`, { cache: 'no-store', redirect: 'manual', credentials: 'same-origin' })
+      if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) {
+        this.forbiddenAt = performance.now()
+        return this.fail('forbidden')
+      }
       if (r.status === 404) return this.fail('unconfigured')
       if (!r.ok) {
         const body = (await r.json().catch(() => ({}))) as { error?: string }

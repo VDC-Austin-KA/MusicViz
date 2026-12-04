@@ -12,7 +12,7 @@ import { buildPreset, parsePreset } from '../rules/preset'
 import { IconHome, IconTrash, IconX } from './icons'
 import { linkTabAudio, startHubStream, useAudioStatus, useHub } from './MiniPlayer'
 import { canCaptureTab } from '../core/device'
-import { hubClient, type HubPlaylist, type HubSearchItem } from '../hub/client'
+import { HUB_LOGIN_URL, hubClient, type HubPlaylist, type HubSearchItem } from '../hub/client'
 
 function Panel({ title, side, children }: { title: string; side: 'left' | 'right'; children: ReactNode }) {
   const close = () => useUI.getState().setDrawer('none')
@@ -192,7 +192,13 @@ function HubSection() {
 
   return (
     <Section title="Home hub">
-      {!online ? (
+      {hub.availability === 'forbidden' ? (
+        <div className="rounded-lg bg-white/[0.04] p-3 text-xs leading-relaxed text-white/60">
+          <div className="mb-1 flex items-center gap-2 text-sm text-white/85"><IconHome width={15} height={15} /> Owner's home hub</div>
+          The home hub streams the site owner's own Spotify, so it is private. Everyone can use the visualizer with an audio file{canCaptureTab ? ' or tab audio' : ''}.
+          <a href={HUB_LOGIN_URL} className="mt-2 block w-fit rounded-full bg-white px-3 py-1.5 text-xs font-medium text-black">Owner sign-in</a>
+        </div>
+      ) : !online ? (
         <div className="rounded-lg bg-white/[0.04] p-3 text-xs leading-relaxed text-white/60">
           <div className="mb-1 flex items-center gap-2 text-sm text-white/85"><IconHome width={15} height={15} />
             {hub.availability === 'offline' ? 'Home hub is offline' : hub.availability === 'unknown' ? 'Looking for your home hub…' : 'Home hub not connected'}
