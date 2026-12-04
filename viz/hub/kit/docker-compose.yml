@@ -159,6 +159,60 @@ services:
               })
             })
             .listen(PCM_TCP, '0.0.0.0', () => log(`pcm input on tcp :$${PCM_TCP}`))
+          // Control link (port + 1): the helper sends now-playing JSON lines, we send transport commands.
+          net
+            .createServer((sock) => {
+              control?.destroy()
+              control = sock
+              let buf = ''
+              sock.setEncoding('utf8')
+              sock.on('data', (d) => {
+                buf += d
+                let i
+                while ((i = buf.indexOf('\n')) >= 0) {
+                  const line = buf.slice(0, i)
+                  buf = buf.slice(i + 1)
+                  try {
+                    onMedia(JSON.parse(line))
+                  } catch {
+                    /* ignore malformed */
+                  }
+                }
+              })
+              sock.on('error', () => undefined)
+              sock.on('close', () => {
+                if (control === sock) control = null
+              })
+            })
+            .listen(PCM_TCP + 1, '0.0.0.0')
+        }
+
+        let control = null
+        let media = null
+        /** Now-playing from the Spotify app (Windows media controls) → hub track shape + SSE events. */
+        function onMedia(m) {
+          const prev = media
+          media = m.present ? m : null
+          const track = mediaTrack()
+          if (track && (!prev || prev.title !== m.title || prev.artist !== m.artist)) broadcast({ type: 'metadata', data: track })
+          if (!!prev?.playing !== !!media?.playing || (prev && !media)) broadcast({ type: media?.playing ? 'playing' : 'paused', data: {} })
+          if (track && prev && prev.title === m.title && Math.abs((prev.position || 0) - (m.position || 0)) > 3000)
+            broadcast({ type: 'seek', data: { position: track.position, duration: track.duration } })
+        }
+        function mediaTrack() {
+          if (!media || !media.title) return null
+          return { uri: '', name: media.title, artist_names: media.artist ? [media.artist] : [], album_name: media.album || '', album_cover_url: null, position: media.position || 0, duration: media.duration || 0 }
+        }
+        function sendControl(cmd, body) {
+          if (!control) return false
+          let uri
+          try {
+            uri = body?.length ? JSON.parse(body).uri : undefined
+          } catch {
+            /* no body */
+          }
+          control.write(JSON.stringify({ cmd, uri }) + '\n')
+          return true
         }
 
         /** Returns a 'data' handler that enqueues whole s16le stereo frames. */
@@ -385,7 +439,7 @@ services:
             const live = Date.now() - lastAudioAt < 3000
             out.ready = true
             out.source = { name: SOURCE_NAME, connected: !!pcmStream, live }
-            out.player = { device_name: SOURCE_NAME, paused: !live, stopped: !live, track: null }
+            out.player = { device_name: SOURCE_NAME, paused: !media?.playing, stopped: !media, track: mediaTrack() }
             return out
           }
           try {
@@ -435,8 +489,9 @@ services:
             }
             const m = p.match(/^\/api\/player\/([a-z_]+)$$/)
             if (m && req.method === 'POST' && PLAYER_CMDS.has(m[1])) {
-              if (EXTERNAL) return json(res, 200, { ok: true })
               const body = await readBody(req)
+              if (PCM_TCP) return sendControl(m[1], body) ? json(res, 200, { ok: true }) : json(res, 503, { error: 'spotify-app-offline' })
+              if (EXTERNAL) return json(res, 200, { ok: true })
               return passthrough(res, await gl_(`/player/$${m[1]}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body.length ? body : undefined }))
             }
             if (p === '/api/library/playlists' && req.method === 'GET') {
@@ -551,7 +606,7 @@ services:
       # Set HUB_PCM_TCP=7777 in .env next to this file to switch.
       HUB_PCM_TCP: ${HUB_PCM_TCP:-}
     ports:
-      - "127.0.0.1:7777:7777"
+      - "127.0.0.1:7777-7778:7777-7778"
     # devices:
     #   - /dev/snd:/dev/snd
     volumes:

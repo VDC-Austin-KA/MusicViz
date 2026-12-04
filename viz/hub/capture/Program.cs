@@ -31,6 +31,7 @@ static int? SpotifyRoot(string name)
 }
 
 Log("start");
+_ = Media.RunForever(host, port + 1, Log);
 while (true)
 {
     try

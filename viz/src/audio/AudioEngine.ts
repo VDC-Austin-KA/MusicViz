@@ -232,10 +232,17 @@ class AudioEngineImpl {
     }
     el.addEventListener('error', reconnect)
     el.addEventListener('ended', reconnect)
-    el.addEventListener('stalled', reconnect)
+    // Safari/iOS fire 'stalled' on live streams while still buffering the first bytes; swapping src
+    // then aborts the pending play() ("The operation was aborted"). Only treat it as a drop once
+    // audio has actually been playing.
+    el.addEventListener('stalled', () => {
+      if (el.currentTime > 0) reconnect()
+    })
     try {
       await el.play()
     } catch (err) {
+      // An AbortError just means a reconnect replaced the source; that retry plays by itself.
+      if ((err as Error).name === 'AbortError' && this.media === el) return
       this.setStatus({ error: `The home hub stream did not start: ${(err as Error).message}` })
       throw err
     }
