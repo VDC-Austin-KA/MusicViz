@@ -14,7 +14,7 @@ const out = path.join(hub, 'kit')
 const ACCESS_TEAM = process.env.HUB_ACCESS_TEAM || 'kacker.cloudflareaccess.com'
 const ACCESS_AUD = process.env.HUB_ACCESS_AUD || '46f5b4a91f5497f25fb4c7ffa46a7b132cf68efb6eb16c5481c10d6d1d3a9fe2'
 
-const read = (f) => fs.readFileSync(path.join(hub, f), 'utf8')
+const read = (f) => fs.readFileSync(path.join(hub, f), 'utf8').replace(/\r\n/g, '\n') // CRLF checkouts on Windows
 const heredoc = (file, tag) => [`COPY <<'${tag}' /app/${file}`, read(file).replace(/\n$/, ''), tag].join('\n')
 
 const dockerfile = [
