@@ -19,6 +19,11 @@ __DOCKERFILE__
       # Linux only: also play to this computer's sound card, e.g. "aplay -q -f S16_LE -r 44100 -c 2"
       # (and uncomment the devices section below).
       HUB_LOCAL_OUTPUT: ${HUB_LOCAL_OUTPUT:-}
+      # Windows: take audio from the official Spotify app (hub/capture) instead of go-librespot.
+      # Set HUB_PCM_TCP=7777 in .env next to this file to switch.
+      HUB_PCM_TCP: ${HUB_PCM_TCP:-}
+    ports:
+      - "127.0.0.1:7777:7777"
     # devices:
     #   - /dev/snd:/dev/snd
     volumes:
