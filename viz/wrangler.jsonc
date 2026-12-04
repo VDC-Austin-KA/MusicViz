@@ -12,7 +12,6 @@
   // Pages > ackerworks-viz > Settings > Variables and Secrets.
   "vars": {
     "HUB_ORIGIN": "https://hub.ackerworks.com",
-    "ACCESS_TEAM_DOMAIN": "kacker.cloudflareaccess.com",
-    "ACCESS_AUD": "27d0116a1d3d7aa931f6b00e33c0e9f6750c229d2bed0dfaf98bbc5687e5d468"
+    "ACCESS_TEAM_DOMAIN": "kacker.cloudflareaccess.com"
   }
 }
