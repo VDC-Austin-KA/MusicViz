@@ -16,26 +16,14 @@ The app in `viz/` is a zero-backend Vite SPA hosted on **Cloudflare Pages**.
 SPA routing (so `/callback` works on refresh) comes from `public/_redirects`
 (`/* /index.html 200`). Security and cache headers come from `public/_headers`.
 
-## Environment variables (Pages > ackerworks-viz > Settings > Variables, Production)
+## Spotify
 
-| Name | Value |
-| --- | --- |
-| `VITE_SPOTIFY_CLIENT_ID` | Client ID from your Spotify app (public, not a secret; PKCE, no client secret) |
-| `VITE_SPOTIFY_REDIRECT_URI` | `https://viz.ackerworks.com/callback` (already set) |
-
-Vite inlines these at build time, so redeploy after changing them
-(Pages > Deployments > Retry, or push to `main`).
-
-## Spotify Developer Dashboard
-
-In https://developer.spotify.com/dashboard > your app > Settings > Redirect URIs, add both:
-
-- `https://viz.ackerworks.com/callback` (production)
-- `http://127.0.0.1:5173/callback` (local dev; Spotify rejects `localhost`, the loopback IP literal is required)
-
-Tick **Web API** and **Web Playback SDK** under APIs used. While the app is in
-Development mode, add each listener's Spotify email under **User Management**
-(Web Playback needs Spotify Premium).
+The app plays Spotify through the public Spotify Embed iFrame API
+(`open.spotify.com/embed`), so there is no Spotify Developer app, Client ID,
+OAuth redirect URI or build-time env var to configure. `public/_headers`
+deliberately sets no CSP; if one is added it must allow `frame-src`/`script-src`
+`open.spotify.com` and `img-src i.scdn.co`, and keep `display-capture` and
+`microphone` allowed for tab-audio capture and mic input.
 
 ## Manual deploy (fallback)
 
