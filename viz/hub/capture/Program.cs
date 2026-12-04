@@ -36,6 +36,7 @@ while (true)
 {
     try
     {
+        var gen = Media.Generation;
         var pid = SpotifyRoot(procName);
         if (pid is null) { await Task.Delay(3000); continue; }
         using var tcp = new TcpClient { NoDelay = true };
@@ -46,12 +47,15 @@ while (true)
             .WithFormat(new WaveFormat(44100, 16, 2))
             .BuildAsync();
         var done = new TaskCompletionSource();
+        long bytes = 0;
+        var last = DateTime.UtcNow;
         capture.DataAvailable += (data, flags, _, _) =>
         {
             try
             {
                 if (flags.HasFlag(AudioClientBufferFlags.Silent)) net.Write(new byte[data.Length]);
                 else net.Write(data);
+                Interlocked.Add(ref bytes, data.Length);
             }
             catch { done.TrySetResult(); }
         };
@@ -61,6 +65,12 @@ while (true)
         while (!done.Task.IsCompleted)
         {
             await Task.WhenAny(done.Task, Task.Delay(3000));
+            if (Media.Generation != gen) { Log("control link reconnected"); break; }
+            var b = Interlocked.Exchange(ref bytes, 0);
+            var secs = (DateTime.UtcNow - last).TotalSeconds; last = DateTime.UtcNow;
+            var rate = b / secs / 176400.0;
+            if (rate < 0.9 || rate > 1.1) Log($"rate {rate:F2}x realtime");
+            if (b == 0) { Log("no audio packets; re-attaching"); break; }
             try { if (Process.GetProcessById(pid.Value).HasExited) break; } catch { break; }
         }
         capture.StopRecording();

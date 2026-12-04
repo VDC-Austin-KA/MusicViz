@@ -62,8 +62,12 @@ services:
         const RATE = 44100
         const BYTES_PER_FRAME = 4 // s16le stereo
         const BYTES_PER_SEC = RATE * BYTES_PER_FRAME
-        const MAX_QUEUE = Math.round(BYTES_PER_SEC * 0.5) // keep ≤0.5 s queued so pause/skip feel immediate
-        const PREBUFFER = Math.round(BYTES_PER_SEC * 0.12)
+        // go-librespot: keep ≤0.5 s queued so pause/skip feel immediate. A live capture (PCM_TCP) arrives in
+        // jittery packets on its own clock, so it gets a real jitter buffer (~0.5 s) and trims only on big drift.
+        const frames = (sec) => Math.round(sec * RATE) * BYTES_PER_FRAME
+        const MAX_QUEUE = PCM_TCP ? frames(2) : frames(0.5)
+        const PREBUFFER = PCM_TCP ? frames(0.5) : frames(0.12)
+        const TRIM_TO = frames(0.6)
         const TICK_MS = 20
         const BACKLOG_SEC = 1.5
 
@@ -125,7 +129,10 @@ services:
           queued += buf.length
           lastAudioAt = Date.now()
           // A live source can't be paused; drop the oldest audio instead so clock drift never adds latency.
-          if (PCM_TCP && queued > MAX_QUEUE) dequeue(queued - PREBUFFER - ((queued - PREBUFFER) % BYTES_PER_FRAME))
+          if (PCM_TCP && queued > MAX_QUEUE) {
+            dequeue(queued - TRIM_TO)
+            stats.trims++
+          }
           else if (queued > MAX_QUEUE && pcmStream && !pcmStream.isPaused()) pcmStream.pause()
         }
 
@@ -313,6 +320,12 @@ services:
         }
 
         let sentFrames = 0
+        const stats = { underruns: 0, trims: 0 }
+        if (PCM_TCP)
+          setInterval(() => {
+            if (stats.underruns || stats.trims) log(`buffer: $${stats.underruns} underruns, $${stats.trims} trims in 60 s, queued $${(queued / BYTES_PER_SEC).toFixed(2)} s`)
+            stats.underruns = stats.trims = 0
+          }, 60000)
         let t0 = performance.now()
         setInterval(() => {
           const now = performance.now()
@@ -330,7 +343,10 @@ services:
           if (flowing) {
             const { buf, real } = dequeue(n)
             chunk = buf
-            if (real < n) flowing = false // underrun: go back to silence until prebuffered again
+            if (real < n) {
+              flowing = false // underrun: go back to silence until prebuffered again
+              stats.underruns++
+            }
           } else {
             chunk = Buffer.alloc(n)
           }

@@ -7,6 +7,10 @@ using Windows.Media.Control;
 
 static class Media
 {
+    /// <summary>Bumps on every (re)connect of the control link; the PCM link follows it (Docker's port
+    /// proxy keeps the host side of a dead PCM socket writable, so the control link is the signal).</summary>
+    public static volatile int Generation;
+
     public static async Task RunForever(string host, int port, Action<string> log)
     {
         while (true)
@@ -28,6 +32,7 @@ static class Media
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(host, port);
         var net = tcp.GetStream();
+        Generation++;
         var reader = new StreamReader(net, Encoding.UTF8);
         var gate = new SemaphoreSlim(1);
         async Task Send(object o)
