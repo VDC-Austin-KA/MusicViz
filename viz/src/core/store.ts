@@ -7,6 +7,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { bus, requestScene } from './bus'
 import { DEFAULT_TUNERS, cloneTuners, sanitizeTuners, type BandName, type BandTuner, type ScalarTunerKey, type Tuners } from './tuners'
+import type { ModKey } from './modulation'
 import { DEFAULT_RULES, type Rule } from '../rules/engine'
 
 export type Drawer = 'none' | 'library' | 'tuners' | 'rules' | 'scenes'
@@ -41,6 +42,7 @@ interface UIState {
   toasts: Toast[]
   setScalar(key: ScalarTunerKey, v: number): void
   setBand(band: BandName, key: keyof BandTuner, v: number): void
+  setMod(key: ModKey, v: number): void
   setPalette(index: number): void
   replaceTuners(t: Tuners): void
   resetTuners(): void
@@ -89,6 +91,11 @@ export const useUI = create<UIState>()(
         const tuners = { ...t, bands: { ...t.bands, [band]: { ...t.bands[band], [key]: v } } }
         bus.tuners.bands[band][key] = v
         set({ tuners })
+      },
+      setMod(key, v) {
+        const t = get().tuners
+        bus.tuners.mods[key] = v
+        set({ tuners: { ...t, mods: { ...t.mods, [key]: v } } })
       },
       setPalette(index) {
         bus.tuners.palette = index

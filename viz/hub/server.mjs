@@ -16,6 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { accessKeyFetcher, verifyAccessJwt } from './access.mjs'
+import { HubAnalyzer, Mp3Clock, RECORD_BYTES } from './analysis.mjs'
 
 const env = process.env
 const PORT = Number(env.PORT || 8080)
@@ -258,6 +259,10 @@ let backlogBytes = 0
 const BACKLOG_MAX = Math.round(((MP3_KBPS * 1000) / 8) * BACKLOG_SEC)
 let encoder = null
 let localOut = null
+const analyzer = new HubAnalyzer(RATE)
+const mp3Clock = new Mp3Clock(MP3_KBPS, RATE)
+/** stream id → first input sample of that listener's MP3 (for browser-side feature alignment) */
+const streamStarts = new Map()
 
 function startEncoder() {
   encoder = spawn('ffmpeg', [
@@ -266,7 +271,11 @@ function startEncoder() {
     '-c:a', 'libmp3lame', '-b:a', `${MP3_KBPS}k`, '-write_xing', '0', '-flush_packets', '1',
     '-f', 'mp3', 'pipe:1',
   ], { stdio: ['pipe', 'pipe', 'inherit'] })
+  mp3Clock.reset(analyzer.samples)
+  backlog = []
+  backlogBytes = 0
   encoder.stdout.on('data', (chunk) => {
+    mp3Clock.add(chunk.length)
     backlog.push(chunk)
     backlogBytes += chunk.length
     while (backlogBytes > BACKLOG_MAX && backlog.length > 1) backlogBytes -= backlog.shift().length
@@ -320,6 +329,7 @@ setInterval(() => {
     chunk = Buffer.alloc(n)
   }
   sentFrames += due
+  analyzer.push(chunk)
   if (encoder?.stdin.writable) encoder.stdin.write(chunk)
   if (localOut?.stdin.writable) localOut.stdin.write(chunk)
 }, TICK_MS)
@@ -455,12 +465,31 @@ const server = http.createServer(async (req, res) => {
         'icy-name': DEVICE_NAME,
       })
       if (req.method === 'HEAD') return res.end()
+      const sid = (url.searchParams.get('sid') || '').slice(0, 64)
+      if (sid) {
+        streamStarts.set(sid, mp3Clock.sampleAtByte(mp3Clock.bytes - backlogBytes))
+        if (streamStarts.size > 200) streamStarts.delete(streamStarts.keys().next().value)
+      }
       for (const c of backlog) res.write(c)
       clients.add(res)
       req.on('close', () => clients.delete(res))
       return
     }
     if (p === '/api/status') return json(res, 200, await status())
+    if (p === '/api/stream-info') {
+      const start = streamStarts.get(url.searchParams.get('sid') || '')
+      if (start === undefined) return json(res, 404, { error: 'unknown-stream' })
+      return json(res, 200, { startSample: start, rate: RATE, nowSample: analyzer.samples, recordBytes: RECORD_BYTES })
+    }
+    if (p === '/features' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no', 'x-record-bytes': String(RECORD_BYTES) })
+      const off = analyzer.subscribe((chunk) => {
+        if (res.writableLength > 2_000_000) return res.destroy()
+        res.write(chunk)
+      })
+      req.on('close', off)
+      return
+    }
     if (p === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
       res.write(`data: ${JSON.stringify({ type: 'hello', data: await status() })}\n\n`)

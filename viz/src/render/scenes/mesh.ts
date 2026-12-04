@@ -34,8 +34,9 @@ function ferrofluid(ctx: SceneCtx): SceneInstance {
     const tt = t.u
     const breathing = U.sub.mul(0.22) // sub → core mass expansion
     const morph = fbm(n.mul(1.4).add(vec3(0, tt.mul(0.25), 0)), 3).mul(float(0.08).add(U.mid.mul(0.22)).mul(U.warp))
-    const cell = mx_worley_noise_float(n.mul(4.2).add(vec3(tt.mul(0.15))))
-    const spikes = pow(float(1).sub(cell).max(0), float(5)).mul(float(0.12).add(U.bass.mul(0.75)).add(U.kick.mul(0.35)))
+    // count modifier → spike density; curve modifier → spike sharpness; amp → spike height
+    const cell = mx_worley_noise_float(n.mul(float(4.2).mul(U.mCount)).add(vec3(tt.mul(0.15))))
+    const spikes = pow(float(1).sub(cell).max(0), float(5).mul(U.mCurve)).mul(float(0.12).add(U.bass.mul(0.75)).add(U.kick.mul(0.35)).mul(U.mAmp))
     const ring = exp(abs(n.y.sub(shock.mul(2).sub(1))).mul(-10)).mul(shock.oneMinus()).mul(0.15) // shockwave band
     const shimmer = noise(n.mul(22).add(tt.mul(3))).mul(0.012).mul(U.high)
     return float(1).add(breathing).add(morph).add(spikes).add(ring).add(shimmer)
@@ -233,7 +234,7 @@ function cymaticMembrane(ctx: SceneCtx): SceneInstance {
     const r = length(p)
     const h = chladni(p.x, p.y).mul(cos(t.u.mul(2)))
     const wave = sin(r.mul(18).sub(ring.mul(20))).mul(exp(abs(r.sub(ring)).mul(-6))).mul(0.25)
-    return h.mul(float(0.08).add(U.bass.mul(0.45))).add(wave.mul(U.kick.add(0.2)))
+    return h.mul(float(0.08).add(U.bass.mul(0.45)).mul(U.mAmp)).add(wave.mul(U.kick.add(0.2)).mul(U.mAmp))
   })()
   const hVar = varying(height)
   const mat = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, side: 2 })
@@ -291,8 +292,8 @@ function lightLattice(ctx: SceneCtx): SceneInstance {
   const h = Fn(() => {
     const p = positionGeometry.xz
     const z = p.y.sub(fly.u)
-    const terrain = fbm(vec3(p.x.mul(0.18), z.mul(0.18), 0.5), 4).mul(float(0.6).add(U.bass.mul(2.2)))
-    const waves = sin(z.mul(0.9).add(U.simTime.mul(3))).mul(sin(p.x.mul(0.7))).mul(U.mid.mul(0.6))
+    const terrain = fbm(vec3(p.x.mul(float(0.18).mul(U.mCount)), z.mul(0.18), 0.5), 4).mul(float(0.6).add(U.bass.mul(2.2)).mul(U.mAmp))
+    const waves = sin(z.mul(0.9).add(U.simTime.mul(3))).mul(sin(p.x.mul(float(0.7).mul(U.mCount)))).mul(U.mid.mul(0.6).add(U.tension.mul(0.5)))
     const valley = smoothstep(0.0, 6.0, abs(p.x)).mul(1.2)
     return terrain.add(waves).mul(valley.add(0.25))
   })()

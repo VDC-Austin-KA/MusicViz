@@ -3,6 +3,7 @@ import { bus, playbackPositionMs } from '../core/bus'
 import { useUI } from '../core/store'
 import { PALETTES, PALETTE_ALBUM, PALETTE_AUTO } from '../core/palettes'
 import { BANDS, BAND_RANGES, TUNER_RANGES, type BandName, type BandTuner, type ScalarTunerKey } from '../core/tuners'
+import { MOD_DEPTH_RANGE, MOD_INFO, MOD_KEYS, type ModKey } from '../core/modulation'
 import { SCENES } from '../render/scenes'
 import { audioEngine } from '../audio/AudioEngine'
 import { findSpotifyLink } from '../spotify/links'
@@ -263,12 +264,38 @@ const GROUPS: { title: string; keys: ScalarTunerKey[] }[] = [
   { title: 'Response feel', keys: ['response', 'intensity'] },
 ]
 
+/** Geometry modifier depth with a live bar showing what the music is doing to it right now. */
+function ModifierRow({ k, value }: { k: ModKey; value: number }) {
+  const fill = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    let raf = 0
+    const tick = () => {
+      raf = requestAnimationFrame(tick)
+      if (fill.current) fill.current.style.width = `${Math.round(bus.mod.level[k] * 100)}%`
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [k])
+  const info = MOD_INFO[k]
+  return (
+    <div className="mb-1.5 rounded-lg bg-white/[0.03] px-2 py-1">
+      <Slider label={info.label} value={value} min={MOD_DEPTH_RANGE.min} max={MOD_DEPTH_RANGE.max} step={MOD_DEPTH_RANGE.step} unit="×" onChange={(v) => useUI.getState().setMod(k, v)} />
+      <div className="h-1 overflow-hidden rounded bg-white/10"><div ref={fill} className="h-full bg-cyan-300/80" /></div>
+      <div className="pt-1 text-[10px] leading-snug text-white/45"><span className="text-white/65">{info.drivers}</span> → {info.shapes}</div>
+    </div>
+  )
+}
+
 export function TunersDrawer() {
   const tuners = useUI((s) => s.tuners)
   const ui = useUI.getState()
   return (
     <Panel title="Tuners" side="right">
-      <Section title="Per-band isolation & envelopes">
+      <Section title="Geometry modifiers (music → shape)">
+        <p className="pb-1.5 text-[10px] text-white/45">Depth 0 = off, 1 = designed, 2 = exaggerated. The bar shows the live drive.</p>
+        {MOD_KEYS.map((k) => <ModifierRow key={k} k={k} value={tuners.mods[k]} />)}
+      </Section>
+      <Section title="Per-band isolation & envelopes" open={false}>
         {BANDS.map((b: BandName) => (
           <div key={b} className="mb-2 rounded-lg bg-white/[0.03] px-2 pb-1">
             <div className="pt-1.5 text-[11px] font-semibold uppercase tracking-widest text-white/70">{{ sub: 'Sub 20–60 Hz', bass: 'Bass 60–250 Hz', mid: 'Mid 250 Hz–2 kHz', high: 'High 2–16 kHz' }[b]}</div>

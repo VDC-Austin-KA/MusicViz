@@ -54,6 +54,20 @@ export const U = {
   palD: uniform(new Color(0xc8fff4)),
   spectral: uniform(0),
   spectrum: texture(spectrumTexture),
+  // geometry modifiers (core/modulation.ts)
+  mAmp: uniform(1),
+  mCount: uniform(1),
+  mCurve: uniform(1),
+  mSpeed: uniform(1),
+  mTwist: uniform(0),
+  mSpread: uniform(1),
+  mJitter: uniform(0),
+  mHue: uniform(0),
+  mExplode: uniform(0),
+  mFreeze: uniform(0),
+  tension: uniform(0),
+  arcEnergy: uniform(0),
+  calm: uniform(0),
   /** 64-bin spectrum as a uniform array (portable across WebGPU/WebGL2) */
   spectrumArr: uniformArray(Array.from({ length: 64 }, () => 0), 'float'),
 }
@@ -87,10 +101,26 @@ export function syncUniforms(dt: number, time: number): void {
   U.viscosity.value = L.viscosity
   U.hueRot.value = L.hueRot
   U.chromaPeak.value = L.chromaPeak
-  U.curl.value = tuner('curl')
-  U.warp.value = tuner('warp')
+  const M = bus.mod
+  U.mAmp.value = M.amp
+  U.mCount.value = M.countMul
+  U.mCurve.value = M.curveExp
+  U.mSpeed.value = M.speed
+  U.mTwist.value = M.twist
+  U.mSpread.value = M.spread
+  U.mJitter.value = M.jitter
+  U.mHue.value = M.hueShift
+  U.mExplode.value = M.explode
+  U.mFreeze.value = M.freeze
+  U.tension.value = L.tension
+  U.arcEnergy.value = L.arcEnergy
+  U.calm.value = L.calm
+  // existing scene levers are modulated by the geometry modifiers so every scene that already
+  // reads them gains structural response (amp → turbulence/warp, count → emission & folds)
+  U.curl.value = tuner('curl') * (0.4 + 0.6 * M.amp)
+  U.warp.value = tuner('warp') * (0.35 + 0.65 * M.amp)
   U.folds.value = tuner('folds')
-  U.spawn.value = tuner('spawnRate')
+  U.spawn.value = tuner('spawnRate') * M.countMul
   U.life.value = tuner('lifespan')
   U.intensity.value = tuner('intensity')
   U.pitchBend.value = tuner('pitchBend')

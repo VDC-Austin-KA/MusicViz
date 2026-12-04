@@ -11,7 +11,8 @@
     "check": "tsc --noEmit && tsc -p functions && tsc -p tests",
     "test": "vitest run",
     "smoke": "node scripts/smoke.mjs",
-    "hub:kit": "node scripts/build-hub-kit.mjs",
+    "hub:dsp": "rolldown hub/dsp-entry.ts --format esm --file hub/dsp.mjs",
+    "hub:kit": "npm run hub:dsp && node scripts/build-hub-kit.mjs",
     "hub:test": "HUB_PCM_FILE=/tmp/test-track.raw HUB_INSECURE=1 HUB_DATA=/tmp/hub-data node hub/server.mjs"
   },
   "engines": {

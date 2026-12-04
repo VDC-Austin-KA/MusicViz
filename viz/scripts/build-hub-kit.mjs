@@ -24,6 +24,8 @@ const dockerfile = [
   'WORKDIR /app',
   heredoc('server.mjs', 'HUB_SERVER_EOF'),
   heredoc('access.mjs', 'HUB_ACCESS_EOF'),
+  heredoc('analysis.mjs', 'HUB_ANALYSIS_EOF'),
+  heredoc('dsp.mjs', 'HUB_DSP_EOF'),
   'ENV HUB_DATA=/data PORT=8080',
   'VOLUME /data',
   'EXPOSE 8080',

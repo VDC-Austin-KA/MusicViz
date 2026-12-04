@@ -4,6 +4,7 @@
  */
 import { DEFAULT_TUNERS, cloneTuners, type ScalarTunerKey, type Tuners } from './tuners'
 import { PALETTES, type RGB } from './palettes'
+import { createModState } from './modulation'
 
 export const SONG_STATES = ['Ambient', 'Groove', 'Build-Up', 'Drop'] as const
 export type SongState = 0 | 1 | 2 | 3
@@ -58,6 +59,24 @@ export interface LiveState {
   rmsDb: number
   /** True while an audio source feeds the analyzer */
   active: boolean
+  // ---- events & song arc (10–60 s) ----
+  /** Total kicks / snaps detected (monotonic; scenes detect new ones by comparing) */
+  kickCount: number
+  snapCount: number
+  /** Number of drops so far (monotonic) */
+  dropCount: number
+  /** Section-level energy, ~20 s memory, 0..1 */
+  arcEnergy: number
+  /** Build-up pressure 0..1: energy rising over 4–16 s, kick density climbing */
+  tension: number
+  /** Post-climax release 0..1: jumps to 1 on a drop, decays over ~10 s */
+  release: number
+  /** Calm 0..1: low, steady energy sustained over many seconds */
+  calm: number
+  /** Section index, increments on a structural change (new verse/chorus/break/drop) */
+  section: number
+  /** Seconds since the current section started */
+  sectionAge: number
 }
 
 export interface PlaybackClock {
@@ -82,6 +101,7 @@ export const bus = {
     chroma: new Float32Array(12), spectrum: new Float32Array(64), chromaPeak: 0,
     bpm: 120, beatPhase: 0, beatCount: 0, bar: 0, energyState: 0 as SongState,
     silenceGate: 0, glow: 0, world: 0, viscosity: 0.6, simTime: 0, hueRot: 0, rmsDb: -120, active: false,
+    kickCount: 0, snapCount: 0, dropCount: 0, arcEnergy: 0, tension: 0, release: 0, calm: 1, section: 0, sectionAge: 0,
   } as LiveState,
   tuners: cloneTuners(DEFAULT_TUNERS) as Tuners,
   /** Temporary rule-chain overrides keyed by scalar tuner (expire at `until`, performance.now()) */
@@ -106,6 +126,10 @@ export const bus = {
   stats: { fps: 0, pixelRatio: 1, backend: 'pending' as string },
   /** Extra visual delay (ms) for Bluetooth / car audio, on top of the measured output latency */
   audioSync: { offsetMs: 0 },
+  /** Geometry modifiers computed each frame from music data + song arc (core/modulation.ts) */
+  mod: createModState(),
+  /** Where the analysis comes from right now (debug meter) */
+  analysis: { path: 'none' as 'none' | 'local' | 'hub', lagMs: 0, framesPerSec: 0 },
 }
 
 /** Effective scalar tuner value including any live override. */

@@ -14,7 +14,8 @@ export function musicClock(rate: (L: typeof bus.live) => number) {
     u,
     step(dt: number) {
       const L = bus.live
-      u.value += dt * rate(L) * (1 - L.silenceGate)
+      // the speed modifier (tempo × energy × arc) scales every scene's own motion
+      u.value += dt * rate(L) * (0.4 + 0.6 * bus.mod.speed) * (1 - L.silenceGate)
     },
   }
 }

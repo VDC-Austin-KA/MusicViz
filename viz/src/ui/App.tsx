@@ -9,6 +9,7 @@ import { spotifyEmbed } from '../spotify/embed'
 import { findSpotifyLink } from '../spotify/links'
 import { fetchMeta } from '../spotify/embed'
 import { Meters } from './Meters'
+import { DebugMeter } from './DebugMeter'
 import { MiniPlayer, linkTabAudio, startHubStream, useAudioStatus, useHub } from './MiniPlayer'
 import { hubClient } from '../hub/client'
 import { canCaptureTab } from '../core/device'
@@ -84,6 +85,7 @@ export function App() {
   const hub = useHub()
   const setHudHidden = useHudAutoHide(root)
   const [welcome, setWelcome] = useState(true)
+  const [debug, setDebug] = useState(() => new URLSearchParams(location.search).has("debug"))
 
   // Engine + rule runner (once)
   useEffect(() => {
@@ -98,7 +100,7 @@ export function App() {
         engineRef.current = e
         e.onSceneChange = (i) => useUI.getState().syncScene(i)
         bus.scene.serial++ // make sure the engine picks up the persisted scene
-        ;(window as unknown as { __viz: unknown }).__viz = { engine: e, bus, ui: useUI }
+        ;(window as unknown as { __viz: unknown }).__viz = { engine: e, bus, ui: useUI, audio: audioEngine }
         // Precompile every scene in the background so switches never hitch on shader compiles
         const idle = (cb: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(cb, { timeout: 1500 }) : globalThis.setTimeout(cb, 200))
         let i = 0
@@ -141,6 +143,9 @@ export function App() {
           else if (audioEngine.status.source === 'hub') void hubClient.playPause().catch(() => undefined)
           else if (hubClient.state.availability === 'online') void startHubStream()
           else spotifyEmbed.togglePlay()
+          break
+        case 'd':
+          setDebug((v) => !v)
           break
         case 'h':
           hudHidden = !hudHidden
@@ -270,10 +275,12 @@ export function App() {
           <button className={btn} title="Scenes (S)" onClick={() => ui.toggleDrawer('scenes')}><IconGrid /></button>
           <button className={btn} title="Tuners (T)" onClick={() => ui.toggleDrawer('tuners')}><IconSliders /></button>
           <button className={btn} title="Rule chain (R)" onClick={() => ui.toggleDrawer('rules')}><IconRules /></button>
+          <button className={`${btn} font-mono text-[11px]`} title="Live data (D)" aria-label="Live data" onClick={() => setDebug((v) => !v)}>D</button>
           <button className={`${btn} ${'requestFullscreen' in document.documentElement ? '' : 'hidden'}`} title="Fullscreen (F)" onClick={() => (document.fullscreenElement ? void document.exitFullscreen() : void document.documentElement.requestFullscreen().catch(() => undefined))}><IconFull /></button>
         </div>
       </div>
 
+      {debug && <DebugMeter onClose={() => setDebug(false)} />}
       {drawer === 'library' && <LibraryDrawer />}
       {drawer === 'tuners' && <TunersDrawer />}
       {drawer === 'rules' && <RulesDrawer />}
