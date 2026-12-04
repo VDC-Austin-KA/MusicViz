@@ -11,6 +11,7 @@
  * Runs in Docker on a home computer. Zero npm dependencies (Node ≥ 22).
  */
 import http from 'node:http'
+import net from 'node:net'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -29,6 +30,13 @@ const MP3_KBPS = Number(env.HUB_MP3_KBPS || 256)
 const ZEROCONF = env.HUB_ZEROCONF === '1'
 /** Test/dev only: loop a raw s16le 44.1 kHz stereo file instead of running go-librespot. */
 const PCM_FILE = env.HUB_PCM_FILE || ''
+/**
+ * External PCM source instead of go-librespot: listen on this TCP port for raw s16le 44.1 kHz stereo
+ * pushed in real time (e.g. hub/capture on Windows grabbing the official Spotify app's output).
+ */
+const PCM_TCP = Number(env.HUB_PCM_TCP || 0)
+const SOURCE_NAME = env.HUB_SOURCE_NAME || 'Spotify app (home PC)'
+const EXTERNAL = !!(PCM_FILE || PCM_TCP)
 /** Optional local playback as well, e.g. "aplay -q -f S16_LE -r 44100 -c 2" for a home stereo. */
 const LOCAL_OUT = env.HUB_LOCAL_OUTPUT || ''
 /** Cloudflare Access: the tunnel hostname is protected by Access; we verify its JWT here too. */
@@ -101,7 +109,9 @@ function enqueue(buf) {
   queue.push(buf)
   queued += buf.length
   lastAudioAt = Date.now()
-  if (queued > MAX_QUEUE && pcmStream && !pcmStream.isPaused()) pcmStream.pause()
+  // A live source can't be paused; drop the oldest audio instead so clock drift never adds latency.
+  if (PCM_TCP && queued > MAX_QUEUE) dequeue(queued - PREBUFFER - ((queued - PREBUFFER) % BYTES_PER_FRAME))
+  else if (queued > MAX_QUEUE && pcmStream && !pcmStream.isPaused()) pcmStream.pause()
 }
 
 function dequeue(n) {
@@ -120,12 +130,26 @@ function dequeue(n) {
   return { buf: out, real: off }
 }
 
-function openFifo() {
-  if (PCM_FILE) return openTestFile()
-  const s = fs.createReadStream(FIFO, { highWaterMark: 16384 })
-  pcmStream = s
+function openTcp() {
+  net
+    .createServer((sock) => {
+      log('pcm source connected', sock.remoteAddress)
+      pcmStream?.destroy?.() // one source at a time
+      pcmStream = sock
+      sock.on('data', frameReader())
+      sock.on('error', () => undefined)
+      sock.on('close', () => {
+        if (pcmStream === sock) pcmStream = null
+        log('pcm source disconnected')
+      })
+    })
+    .listen(PCM_TCP, '0.0.0.0', () => log(`pcm input on tcp :${PCM_TCP}`))
+}
+
+/** Returns a 'data' handler that enqueues whole s16le stereo frames. */
+function frameReader() {
   let carry = null
-  s.on('data', (chunk) => {
+  return (chunk) => {
     // keep whole sample frames
     if (carry) {
       chunk = Buffer.concat([carry, chunk])
@@ -137,7 +161,15 @@ function openFifo() {
       chunk = chunk.subarray(0, chunk.length - rem)
     }
     if (chunk.length) enqueue(Buffer.from(chunk))
-  })
+  }
+}
+
+function openFifo() {
+  if (PCM_FILE) return openTestFile()
+  if (PCM_TCP) return openTcp()
+  const s = fs.createReadStream(FIFO, { highWaterMark: 16384 })
+  pcmStream = s
+  s.on('data', frameReader())
   const reopen = () => {
     if (pcmStream !== s) return
     pcmStream = null
@@ -247,7 +279,7 @@ let lastMeta = null
 let lastPlayState = null
 
 function startLibrespot() {
-  if (PCM_FILE) return
+  if (EXTERNAL) return
   writeConfig()
   gl = spawn(GL_BIN, ['--config_dir', DATA], { stdio: ['ignore', 'inherit', 'inherit'] })
   gl.on('exit', (code) => {
@@ -265,7 +297,7 @@ function broadcast(ev) {
 }
 
 function connectEvents() {
-  if (PCM_FILE) return
+  if (EXTERNAL) return
   let ws
   try {
     ws = new WebSocket(`ws://127.0.0.1:${GL_PORT}/events`)
@@ -334,6 +366,13 @@ async function status() {
     out.player = { device_name: DEVICE_NAME, paused: false, stopped: false, track: { name: 'Test signal', artist_names: ['Ackerworks hub'], album_name: '', album_cover_url: null, uri: 'spotify:track:test', position: 0, duration: 0 } }
     return out
   }
+  if (PCM_TCP) {
+    const live = Date.now() - lastAudioAt < 3000
+    out.ready = true
+    out.source = { name: SOURCE_NAME, connected: !!pcmStream, live }
+    out.player = { device_name: SOURCE_NAME, paused: !live, stopped: !live, track: null }
+    return out
+  }
   try {
     const root = await gl_('/')
     if (root.ok) out.ready = !!(await root.json()).playback_ready
@@ -381,18 +420,18 @@ const server = http.createServer(async (req, res) => {
     }
     const m = p.match(/^\/api\/player\/([a-z_]+)$/)
     if (m && req.method === 'POST' && PLAYER_CMDS.has(m[1])) {
-      if (PCM_FILE) return json(res, 200, { ok: true })
+      if (EXTERNAL) return json(res, 200, { ok: true })
       const body = await readBody(req)
       return passthrough(res, await gl_(`/player/${m[1]}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body.length ? body : undefined }))
     }
     if (p === '/api/library/playlists' && req.method === 'GET') {
-      if (PCM_FILE) return json(res, 200, { total: 0, offset: 0, limit: 50, items: [] })
+      if (EXTERNAL) return json(res, 200, { total: 0, offset: 0, limit: 50, items: [] })
       return passthrough(res, await gl_(`/library/playlists${url.search}`))
     }
     if (p === '/api/context/tracks' && req.method === 'GET') return passthrough(res, await gl_(`/context/tracks${url.search}`))
     const s = p.match(/^\/api\/search\/([a-z]+)$/)
     if (s && req.method === 'GET' && SEARCH_TYPES.has(s[1])) {
-      if (PCM_FILE) return json(res, 200, { total: 0, offset: 0, limit: 20, items: [] })
+      if (EXTERNAL) return json(res, 200, { total: 0, offset: 0, limit: 20, items: [] })
       return passthrough(res, await gl_(`/search/${s[1]}${url.search}`))
     }
     if (p === '/internal/state' && req.method === 'GET') {
@@ -407,7 +446,7 @@ const server = http.createServer(async (req, res) => {
 })
 
 // ---------------------------------------------------------------------------------------------
-if (!PCM_FILE) {
+if (!EXTERNAL) {
   try {
     if (fs.existsSync(FIFO)) fs.unlinkSync(FIFO)
   } catch {
@@ -436,4 +475,3 @@ const shutdown = () => {
 }
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)
-void lastAudioAt
