@@ -503,7 +503,7 @@ services:
     restart: unless-stopped
     environment:
       HUB_ACCESS_TEAM: ${HUB_ACCESS_TEAM:-kacker.cloudflareaccess.com}
-      HUB_ACCESS_AUD: ${HUB_ACCESS_AUD:-}
+      HUB_ACCESS_AUD: ${HUB_ACCESS_AUD:-46f5b4a91f5497f25fb4c7ffa46a7b132cf68efb6eb16c5481c10d6d1d3a9fe2}
       HUB_DEVICE_NAME: ${HUB_DEVICE_NAME:-Ackerworks Viz}
       HUB_MP3_KBPS: ${HUB_MP3_KBPS:-256}
       # Linux only: also play to this computer's sound card, e.g. "aplay -q -f S16_LE -r 44100 -c 2"
