@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env*
+!.env.example
+*.local
+credentials.local.json
+.chrome-profile/
+test-results/
+smoke-shots/
+.wrangler/
