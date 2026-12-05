@@ -16,6 +16,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js'
 import { film } from 'three/addons/tsl/display/FilmNode.js'
 import { bus, tuner } from '../core/bus'
+import { Choreographer } from '../core/choreography'
 import { MAX_SHOCKS, Modulator } from '../core/modulation'
 import { PALETTES, PALETTE_ALBUM, PALETTE_AUTO, SPECTRAL_INDEX } from '../core/palettes'
 import { U, syncUniforms } from './uniforms'
@@ -60,6 +61,10 @@ export class Engine {
   private shakeU = uniform(new Vector2(0, 0))
   private shockU = Array.from({ length: MAX_SHOCKS }, () => uniform(new Vector2(0, 0)))
   private modulator = new Modulator()
+  private choreo = new Choreographer()
+  /** choreography: harmonic colour jump of a reality break, vignette tightening on the inhale */
+  private hueJumpU = uniform(0)
+  private vigU = uniform(1)
   private instances = new Map<number, SceneInstance>()
   private slots: Slot[] = []
   private lastSerial = -1
@@ -183,11 +188,11 @@ export class Engine {
       const lum = c2.dot(vec3(0.2126, 0.7152, 0.0722))
       const arrested = c2.mul(smoothstep(0.15, 0.9, lum)).mul(0.55)
       const c3 = mix(c2, arrested, U.silence.mul(0.3))
-      const vig = float(1).sub(screenUV.sub(0.5).length().mul(1.1).pow(2.2).mul(0.85))
+      const vig = float(1).sub(screenUV.sub(0.5).length().mul(1.1).pow(2.2).mul(0.85).mul(this.vigU)).max(0)
       const flashed = c3.add(c3.mul(this.flash).mul(0.18))
       // World A: hue drifts at most ±20° (STYLE.md §2); World B palettes cycle themselves
       // + harmonic hue: the key centre (circle of fifths) steers colour
-      return vec4(hue(flashed.mul(vig), sin(U.hueRot.mul(0.5)).mul(0.35).mul(U.world.oneMinus()).add(U.mHue)), 1)
+      return vec4(hue(flashed.mul(vig), sin(U.hueRot.mul(0.5)).mul(0.35).mul(U.world.oneMinus()).add(U.mHue).add(this.hueJumpU)), 1)
     })()
     const gradedTex = convertToTexture(graded)
     this.bloomNode = bloom(gradedTex, 1, 0.55, 0.45)
@@ -329,6 +334,18 @@ export class Engine {
     // ---- geometry modifiers from music data + song arc ----
     const M = this.modulator.update(L, bus.tuners.mods, dt)
     bus.mod = M
+    // ---- choreography: anticipation → approach / inhale / break / afterglow arcs ----
+    const C = this.choreo.update(L, bus.anticip, dt, bus.playback.trackId)
+    bus.choreo = C
+    if (M.freeze < 0.5) {
+      // tempo changes glide: scale toward the eased tempo instead of the instantly-detected one
+      const tempoGlide = Math.sqrt(Math.min(200, Math.max(60, C.tempo)) / Math.min(200, Math.max(60, L.bpm)))
+      M.speed *= C.timeWarp * tempoGlide
+      M.spread *= C.contract
+      M.twist += C.coil * 0.35
+      M.curveExp *= Math.pow(2, 0.35 * C.pull - 0.25 * C.settle)
+      M.countMul *= 1 + 0.3 * C.pull
+    }
     let speed: number
     if (L.active) speed = (0.35 + 1.0 * L.energy * intensity) * (0.4 + 0.6 * M.speed) * (1 - 0.5 * L.viscosity) * (1 - L.silenceGate)
     else {
@@ -356,9 +373,10 @@ export class Engine {
     const persistence = tuner('persistence') * fbScale
     const frozen = M.freeze > 0.5
     // drops: trails stretch and burst outward for the explosion
-    this.persist.value = Math.min(0.97, persistence + 0.2 * M.explode + 0.08 * L.tension)
-    this.fbZoom.value = frozen ? 1 : 1.002 + 0.008 * (M.amp - 0.5) * tuner('warp') + 0.03 * M.explode + 0.006 * L.tension
-    this.fbRot.value = frozen ? 0 : (L.pitchSlope * tuner('pitchBend') * 0.006 + M.twist * 0.004)
+    this.persist.value = Math.min(0.97, persistence + 0.2 * M.explode + 0.08 * L.tension + 0.1 * C.pull + 0.1 * C.settle)
+    // approach: trails are sucked inward toward the centre; the break flings them outward
+    this.fbZoom.value = frozen ? 1 : 1.002 + 0.008 * (M.amp - 0.5) * tuner('warp') + 0.03 * M.explode + 0.006 * L.tension - 0.012 * C.pull - 0.006 * C.inhale
+    this.fbRot.value = frozen ? 0 : (L.pitchSlope * tuner('pitchBend') * 0.006 + M.twist * 0.004 + C.coil * 0.0015)
     this.foldsU.value = M.folds
     this.punchU.value = M.punchZoom
     this.shakeU.value.set(M.shakeX, M.shakeY)
@@ -367,8 +385,10 @@ export class Engine {
       this.shockU[i].value.set(sh ? sh.radius : 0, sh ? sh.strength * 0.06 : 0)
     }
     // brightness is a minor channel: geometry carries the music
-    this.exposure.value = 0.92 + L.glow * 0.08
-    this.saturationU.value = tuner('saturation') * (0.75 + 0.35 * L.world + 0.2 * L.energy) * (1 - 0.35 * L.silenceGate)
+    this.exposure.value = (0.92 + L.glow * 0.08) * (1 - 0.12 * C.inhale)
+    this.saturationU.value = tuner('saturation') * (0.75 + 0.35 * L.world * C.worldHold + 0.2 * L.energy) * (1 - 0.35 * L.silenceGate) * (1 - 0.6 * C.drain)
+    this.hueJumpU.value = C.hueJump
+    this.vigU.value = 1 + 0.5 * C.inhale + 0.25 * C.pull
     this.contrastU.value = tuner('contrast') * (1 + 0.25 * L.silenceGate)
     // flash limiter: ≤3 large flashes per second (photosensitivity)
     while (this.flashTimes.length && now - this.flashTimes[0] > 1000) this.flashTimes.shift()

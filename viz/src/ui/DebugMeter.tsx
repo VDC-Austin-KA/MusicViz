@@ -39,6 +39,9 @@ export function DebugMeter({ onClose }: { onClose: () => void }) {
         `state ${SONG_STATES[L.energyState]}  section ${L.section} (${L.sectionAge.toFixed(0)} s)  drops ${L.dropCount}`,
         `arc  ${bar(L.arcEnergy)}  tension ${bar(L.tension, 8)}`,
         `calm ${bar(L.calm)}  release ${bar(L.release, 8)}`,
+        `ahead ${bus.choreo.label || '—'}  [${bus.anticip.source}${bus.anticip.horizon > 0 ? ` ${bus.anticip.horizon.toFixed(1)} s` : ''}]`,
+        `build ${bar(bus.anticip.build)}  riser ${bar(bus.anticip.riser, 6)} roll ${bar(bus.anticip.roll, 6)} gap ${bar(bus.anticip.gap, 6)}`,
+        `pull ${bar(bus.choreo.pull)}  inhale ${bar(bus.choreo.inhale, 6)} glow ${bar(bus.choreo.afterglow, 6)} settle ${bar(bus.choreo.settle, 6)}`,
         M.freeze ? '❚❚ FROZEN (silence)' : `folds ${M.folds}  shocks ${M.shocks.length}${M.explode > 0.1 ? '  ✸ DROP' : ''}`,
         ...MOD_KEYS.map((k) => `${MOD_INFO[k].label.padEnd(24).slice(0, 24)} ${bar(M.level[k], 10)}`),
       ]

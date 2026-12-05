@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { accessKeyFetcher, verifyAccessJwt } from './access.mjs'
-import { HubAnalyzer, Mp3Clock, RECORD_BYTES } from './analysis.mjs'
+import { DelayLine, HubAnalyzer, Mp3Clock, RECORD_BYTES } from './analysis.mjs'
 
 const env = process.env
 const PORT = Number(env.PORT || 8080)
@@ -56,6 +56,12 @@ const PREBUFFER = PCM_TCP ? frames(0.5) : frames(0.12)
 const TRIM_TO = frames(0.6)
 const TICK_MS = 20
 const BACKLOG_SEC = 1.5
+/**
+ * Anticipation window: the hub analyzes audio this many seconds before listeners hear it, so the
+ * visualizer can see drops/breakdowns coming and choreograph toward them. Costs the same delay on
+ * Spotify play/pause/skip. 0 disables.
+ */
+const LOOKAHEAD_SEC = Math.max(0, Math.min(10, Number(env.HUB_LOOKAHEAD_SEC ?? 3) || 0))
 
 const log = (...a) => console.log(new Date().toISOString(), '[hub]', ...a)
 
@@ -270,7 +276,8 @@ let backlogBytes = 0
 const BACKLOG_MAX = Math.round(((MP3_KBPS * 1000) / 8) * BACKLOG_SEC)
 let encoder = null
 let localOut = null
-const analyzer = new HubAnalyzer(RATE)
+const analyzer = new HubAnalyzer(RATE, 4 + LOOKAHEAD_SEC + BACKLOG_SEC)
+const lookahead = new DelayLine(LOOKAHEAD_SEC, RATE, BYTES_PER_FRAME)
 const mp3Clock = new Mp3Clock(MP3_KBPS, RATE)
 /** stream id → first input sample of that listener's MP3 (for browser-side feature alignment) */
 const streamStarts = new Map()
@@ -282,7 +289,8 @@ function startEncoder() {
     '-c:a', 'libmp3lame', '-b:a', `${MP3_KBPS}k`, '-write_xing', '0', '-flush_packets', '1',
     '-f', 'mp3', 'pipe:1',
   ], { stdio: ['pipe', 'pipe', 'inherit'] })
-  mp3Clock.reset(analyzer.samples)
+  // encoder input sample k is analyzer sample k − lookahead (the delay line sits between them)
+  mp3Clock.reset(analyzer.samples - lookahead.frames)
   backlog = []
   backlogBytes = 0
   encoder.stdout.on('data', (chunk) => {
@@ -350,8 +358,9 @@ setInterval(() => {
   }
   sentFrames += due
   analyzer.push(chunk)
-  if (encoder?.stdin.writable) encoder.stdin.write(chunk)
-  if (localOut?.stdin.writable) localOut.stdin.write(chunk)
+  const heard = lookahead.process(chunk)
+  if (encoder?.stdin.writable) encoder.stdin.write(heard)
+  if (localOut?.stdin.writable) localOut.stdin.write(heard)
 }, TICK_MS)
 
 // ---------------------------------------------------------------------------------------------

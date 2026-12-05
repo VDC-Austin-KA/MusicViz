@@ -71,6 +71,7 @@ and register it in `src/render/scenes/index.ts`.
 | State | `uEnergyState` 0..3 | ambient / groove / build / drop physics |
 | Silence | `uSilenceGate`, `mFreeze` | instant freeze (feedback holds the frame) |
 | Song arc + events | `m*` uniforms from `core/modulation.ts` | geometry modifiers (see docs/REACTIVITY.md); brightness is a minor channel |
+| Anticipation | `bus.anticip` → `bus.choreo` (`audio/dsp/anticipation.ts`, `core/choreography.ts`) | approach / inhale / break / afterglow / settle arcs applied to the modifiers and post; hub analyzes `HUB_LOOKAHEAD_SEC` ahead (docs/REACTIVITY.md) |
 
 ## Commands
 

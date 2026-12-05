@@ -31,7 +31,7 @@ services:
         import path from 'node:path'
         import { spawn, spawnSync } from 'node:child_process'
         import { accessKeyFetcher, verifyAccessJwt } from './access.mjs'
-        import { HubAnalyzer, Mp3Clock, RECORD_BYTES } from './analysis.mjs'
+        import { DelayLine, HubAnalyzer, Mp3Clock, RECORD_BYTES } from './analysis.mjs'
 
         const env = process.env
         const PORT = Number(env.PORT || 8080)
@@ -71,6 +71,12 @@ services:
         const TRIM_TO = frames(0.6)
         const TICK_MS = 20
         const BACKLOG_SEC = 1.5
+        /**
+         * Anticipation window: the hub analyzes audio this many seconds before listeners hear it, so the
+         * visualizer can see drops/breakdowns coming and choreograph toward them. Costs the same delay on
+         * Spotify play/pause/skip. 0 disables.
+         */
+        const LOOKAHEAD_SEC = Math.max(0, Math.min(10, Number(env.HUB_LOOKAHEAD_SEC ?? 3) || 0))
 
         const log = (...a) => console.log(new Date().toISOString(), '[hub]', ...a)
 
@@ -285,7 +291,8 @@ services:
         const BACKLOG_MAX = Math.round(((MP3_KBPS * 1000) / 8) * BACKLOG_SEC)
         let encoder = null
         let localOut = null
-        const analyzer = new HubAnalyzer(RATE)
+        const analyzer = new HubAnalyzer(RATE, 4 + LOOKAHEAD_SEC + BACKLOG_SEC)
+        const lookahead = new DelayLine(LOOKAHEAD_SEC, RATE, BYTES_PER_FRAME)
         const mp3Clock = new Mp3Clock(MP3_KBPS, RATE)
         /** stream id → first input sample of that listener's MP3 (for browser-side feature alignment) */
         const streamStarts = new Map()
@@ -297,7 +304,8 @@ services:
             '-c:a', 'libmp3lame', '-b:a', `$${MP3_KBPS}k`, '-write_xing', '0', '-flush_packets', '1',
             '-f', 'mp3', 'pipe:1',
           ], { stdio: ['pipe', 'pipe', 'inherit'] })
-          mp3Clock.reset(analyzer.samples)
+          // encoder input sample k is analyzer sample k − lookahead (the delay line sits between them)
+          mp3Clock.reset(analyzer.samples - lookahead.frames)
           backlog = []
           backlogBytes = 0
           encoder.stdout.on('data', (chunk) => {
@@ -365,8 +373,9 @@ services:
           }
           sentFrames += due
           analyzer.push(chunk)
-          if (encoder?.stdin.writable) encoder.stdin.write(chunk)
-          if (localOut?.stdin.writable) localOut.stdin.write(chunk)
+          const heard = lookahead.process(chunk)
+          if (encoder?.stdin.writable) encoder.stdin.write(heard)
+          if (localOut?.stdin.writable) localOut.stdin.write(heard)
         }, TICK_MS)
 
         // ---------------------------------------------------------------------------------------------
@@ -742,6 +751,34 @@ services:
             return this.originSample + Math.round((byte / this.bytesPerSec) * this.rate) - 1105
           }
         }
+
+        /**
+         * Fixed delay between analysis and the audio listeners hear. The analyzer sees each sample
+         * `seconds` before it reaches the MP3 encoder, so every listener's feature feed holds that much
+         * not-yet-heard audio: browsers scan it to see drops, breakdowns and stops coming (anticipation).
+         * Always returns exactly as many bytes as it is given, so real-time pacing is unchanged.
+         */
+        export class DelayLine {
+          constructor(seconds, rate = 44100, bytesPerFrame = 4) {
+            this.frames = Math.max(0, Math.round(seconds * rate))
+            this.bytes = this.frames * bytesPerFrame
+            this.buf = Buffer.alloc(this.bytes) // primed with silence
+            this.pos = 0
+          }
+          process(chunk) {
+            if (!this.bytes) return chunk
+            const out = Buffer.alloc(chunk.length)
+            let done = 0
+            while (done < chunk.length) {
+              const n = Math.min(chunk.length - done, this.bytes - this.pos)
+              this.buf.copy(out, done, this.pos, this.pos + n)
+              chunk.copy(this.buf, this.pos, done, done + n)
+              done += n
+              this.pos = (this.pos + n) % this.bytes
+            }
+            return out
+          }
+        }
         HUB_ANALYSIS_EOF
         COPY <<'HUB_DSP_EOF' /app/dsp.mjs
         // src/audio/dsp/fft.ts
@@ -988,6 +1025,9 @@ services:
       HUB_ACCESS_AUD: ${HUB_ACCESS_AUD:-46f5b4a91f5497f25fb4c7ffa46a7b132cf68efb6eb16c5481c10d6d1d3a9fe2}
       HUB_DEVICE_NAME: ${HUB_DEVICE_NAME:-Ackerworks Viz}
       HUB_MP3_KBPS: ${HUB_MP3_KBPS:-256}
+      # Seconds the hub analyzes ahead of what you hear, so visuals can anticipate drops (0 = off).
+      # Spotify play/pause/skip are delayed by the same amount.
+      HUB_LOOKAHEAD_SEC: ${HUB_LOOKAHEAD_SEC:-3}
       # Linux only: also play to this computer's sound card, e.g. "aplay -q -f S16_LE -r 44100 -c 2"
       # (and uncomment the devices section below).
       HUB_LOCAL_OUTPUT: ${HUB_LOCAL_OUTPUT:-}

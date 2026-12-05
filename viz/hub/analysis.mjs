@@ -103,3 +103,31 @@ export class Mp3Clock {
     return this.originSample + Math.round((byte / this.bytesPerSec) * this.rate) - 1105
   }
 }
+
+/**
+ * Fixed delay between analysis and the audio listeners hear. The analyzer sees each sample
+ * `seconds` before it reaches the MP3 encoder, so every listener's feature feed holds that much
+ * not-yet-heard audio: browsers scan it to see drops, breakdowns and stops coming (anticipation).
+ * Always returns exactly as many bytes as it is given, so real-time pacing is unchanged.
+ */
+export class DelayLine {
+  constructor(seconds, rate = 44100, bytesPerFrame = 4) {
+    this.frames = Math.max(0, Math.round(seconds * rate))
+    this.bytes = this.frames * bytesPerFrame
+    this.buf = Buffer.alloc(this.bytes) // primed with silence
+    this.pos = 0
+  }
+  process(chunk) {
+    if (!this.bytes) return chunk
+    const out = Buffer.alloc(chunk.length)
+    let done = 0
+    while (done < chunk.length) {
+      const n = Math.min(chunk.length - done, this.bytes - this.pos)
+      this.buf.copy(out, done, this.pos, this.pos + n)
+      chunk.copy(this.buf, this.pos, done, done + n)
+      done += n
+      this.pos = (this.pos + n) % this.bytes
+    }
+    return out
+  }
+}

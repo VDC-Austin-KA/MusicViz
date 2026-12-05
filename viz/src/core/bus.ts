@@ -5,6 +5,8 @@
 import { DEFAULT_TUNERS, cloneTuners, type ScalarTunerKey, type Tuners } from './tuners'
 import { PALETTES, type RGB } from './palettes'
 import { createModState } from './modulation'
+import { createAnticipation } from '../audio/dsp/anticipation'
+import { createChoreo } from './choreography'
 
 export const SONG_STATES = ['Ambient', 'Groove', 'Build-Up', 'Drop'] as const
 export type SongState = 0 | 1 | 2 | 3
@@ -128,6 +130,10 @@ export const bus = {
   audioSync: { offsetMs: 0 },
   /** Geometry modifiers computed each frame from music data + song arc (core/modulation.ts) */
   mod: createModState(),
+  /** What the music is about to do (audio/dsp/anticipation.ts) — drops, breakdowns, stops ahead */
+  anticip: createAnticipation(),
+  /** The choreographed approach / break / afterglow arc built from `anticip` (core/choreography.ts) */
+  choreo: createChoreo(),
   /** Where the analysis comes from right now (debug meter) */
   analysis: { path: 'none' as 'none' | 'local' | 'hub', lagMs: 0, framesPerSec: 0 },
 }

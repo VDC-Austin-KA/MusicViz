@@ -97,7 +97,8 @@ export function syncUniforms(dt: number, time: number): void {
   U.energyState.value = L.energyState
   U.silence.value = L.silenceGate
   U.glow.value = L.glow
-  U.world.value = L.world
+  // tension holds the psychedelic World B back so the drop can break into it
+  U.world.value = L.world * bus.choreo.worldHold
   U.viscosity.value = L.viscosity
   U.hueRot.value = L.hueRot
   U.chromaPeak.value = L.chromaPeak

@@ -16,6 +16,9 @@ __DOCKERFILE__
       HUB_ACCESS_AUD: ${HUB_ACCESS_AUD:-__ACCESS_AUD__}
       HUB_DEVICE_NAME: ${HUB_DEVICE_NAME:-Ackerworks Viz}
       HUB_MP3_KBPS: ${HUB_MP3_KBPS:-256}
+      # Seconds the hub analyzes ahead of what you hear, so visuals can anticipate drops (0 = off).
+      # Spotify play/pause/skip are delayed by the same amount.
+      HUB_LOOKAHEAD_SEC: ${HUB_LOOKAHEAD_SEC:-3}
       # Linux only: also play to this computer's sound card, e.g. "aplay -q -f S16_LE -r 44100 -c 2"
       # (and uncomment the devices section below).
       HUB_LOCAL_OUTPUT: ${HUB_LOCAL_OUTPUT:-}
