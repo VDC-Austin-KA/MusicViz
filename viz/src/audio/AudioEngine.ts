@@ -15,6 +15,7 @@ import { bus, tuner } from '../core/bus'
 import { cloneTuners, type Tuners } from '../core/tuners'
 import { FeatureProcessor } from './dsp/processor'
 import { nextKickIndex } from './dsp/offline'
+import { Anticipator, nextEvent, type LookaheadSource, type SongEvent } from './dsp/anticipation'
 import { FRAME } from './dsp/features'
 import { HUB_BASE } from '../hub/client'
 import { HubFeatureFeed } from '../hub/features'
@@ -54,7 +55,29 @@ class AudioEngineImpl {
   private hubFeed: HubFeatureFeed | null = null
   private hubProcessor: FeatureProcessor | null = null
   private localZeroSec = 0
+  /** Predicts drops / breakdowns / stops (live inference + look-ahead when future audio exists) */
+  private anticipator = new Anticipator()
+  /** Whole-song moments of a local file (offline analysis) */
+  private songEvents: SongEvent[] | null = null
+  private fileLook: LookaheadSource = {
+    peek: () => {
+      const el = this.media
+      if (!el || !this.songEvents) return null
+      const heard = el.currentTime - this.outputDelayMs() / 1000
+      const e = nextEvent(this.songEvents, heard)
+      return e ? { event: e, eta: e.at - heard } : null
+    },
+    horizon: () => (this.media && this.songEvents ? Math.max(0, (this.media.duration || 0) - this.media.currentTime) : 0),
+  }
+  /** Desktop playing the hub stream: analyzes locally but reads the hub feed for the future only */
+  private lookFeed: HubFeatureFeed | null = null
+  private dropTarget: FeatureProcessor | null = null
   status: AudioStatus = { source: 'none', label: 'No audio' }
+
+  constructor() {
+    this.anticipator.onPredictedDrop = () => this.dropTarget?.triggerPredictedDrop()
+    bus.anticip = this.anticipator.state
+  }
 
   onStatus(fn: Listener): () => void {
     this.listeners.add(fn)
@@ -145,6 +168,14 @@ class AudioEngineImpl {
       pb.stamp = performance.now()
     }
     p.process(frame, dt, eff, bus.live)
+    const look = this.status.source === 'file' ? this.fileLook : this.hubFeed ?? this.lookFeed
+    this.dropTarget = p
+    const A = this.anticipator.push(bus.live, dt, look)
+    // With future audio in view, trust it: the detector may not call a drop unless look-ahead
+    // also sees one around now (loud build-ups and song intros are not drops).
+    const ahead = A.source === 'lookahead' && A.horizon > 1
+    const nearMoment = (A.kind === 'drop' || A.kind === 'lift') && A.eta < 3
+    p.dropSoon = ahead && ((A.kind === 'drop' && A.eta < 4) || (!nearMoment && this.anticipator.sinceMoment > 3))
     bus.live.active = true
     bus.analysis.path = viaHub ? 'hub' : 'local'
   }
@@ -153,6 +184,8 @@ class AudioEngineImpl {
 
   private startHubFeed(): void {
     if (this.hubFeed || !this.media || !this.hubSid) return
+    this.lookFeed?.stop()
+    this.lookFeed = null
     this.hubProcessor ??= new FeatureProcessor(44100 / HOP)
     this.hubProcessor.reset(bus.live)
     const el = this.media
@@ -163,7 +196,18 @@ class AudioEngineImpl {
   private stopHubFeed(): void {
     this.hubFeed?.stop()
     this.hubFeed = null
+    this.lookFeed?.stop()
+    this.lookFeed = null
     this.localZeroSec = 0
+  }
+
+  /** Look-ahead only: the hub's analysis runs ahead of playback, so it can see drops coming. */
+  private startLookFeed(): void {
+    if (!this.media || !this.hubSid) return
+    this.lookFeed?.stop()
+    const el = this.media
+    this.lookFeed = new HubFeatureFeed(this.hubSid, el, () => this.outputDelayMs() / 1000, () => undefined, false)
+    void this.lookFeed.start()
   }
 
   /** Output delay for the directly-played element (no Web Audio graph on iOS). */
@@ -176,6 +220,7 @@ class AudioEngineImpl {
   /** Debug info for the meter: analysis source, look-ahead, frame rate. */
   analysisInfo(): { path: string; leadMs: number; fps: number } {
     if (this.hubFeed) return { path: this.hubFeed.ready ? 'hub (synced)' : 'hub (connecting)', leadMs: this.hubFeed.leadMs, fps: this.hubFeed.fps }
+    if (this.lookFeed) return { path: `${bus.analysis.path} + hub look-ahead`, leadMs: this.lookFeed.leadMs, fps: 0 }
     return { path: bus.analysis.path, leadMs: 0, fps: 0 }
   }
 
@@ -195,6 +240,8 @@ class AudioEngineImpl {
     if (this.fileUrl) URL.revokeObjectURL(this.fileUrl)
     this.fileUrl = null
     this.kicks = null
+    this.songEvents = null
+    this.anticipator.reset()
     this.delayQ.length = 0
     clearTimeout(this.hubRetry)
     this.stopHubFeed()
@@ -274,6 +321,7 @@ class AudioEngineImpl {
     bus.playback.source = 'hub'
     this.setStatus({ source: 'hub', label: 'Home hub', error: undefined, fileName: undefined, analyzing: false })
     if (direct) this.startHubFeed()
+    else this.startLookFeed()
     const reconnect = () => {
       if (this.media !== el || this.status.source !== 'hub') return
       clearTimeout(this.hubRetry)
@@ -283,6 +331,7 @@ class AudioEngineImpl {
         this.stopHubFeed()
         el.src = `${HUB_BASE}/stream.mp3?sid=${newSid()}`
         if (hadFeed || direct) this.startHubFeed()
+        else this.startLookFeed()
         void el.play().catch(() => undefined)
       }, 1500)
     }
@@ -344,9 +393,10 @@ class AudioEngineImpl {
         for (let i = 0; i < d.length; i++) mono[i] += d[i] / buf.numberOfChannels
       }
       this.worker ??= new OfflineWorker()
-      const res = await new Promise<{ id: number; kicks: Float32Array; bpm: number }>((resolve) => {
+      type Res = { id: number; kicks: Float32Array; bpm: number; events: SongEvent[] }
+      const res = await new Promise<Res>((resolve) => {
         const w = this.worker!
-        const handler = (e: MessageEvent<{ id: number; kicks: Float32Array; bpm: number }>) => {
+        const handler = (e: MessageEvent<Res>) => {
           if (e.data.id === id) {
             w.removeEventListener('message', handler)
             resolve(e.data)
@@ -357,6 +407,7 @@ class AudioEngineImpl {
       })
       if (id !== this.analysisId || !this.media) return
       this.kicks = res.kicks
+      this.songEvents = res.events
       this.kickIdx = nextKickIndex(res.kicks, this.media.currentTime)
       this.processor?.beat.seed(res.bpm)
       this.setStatus({ analyzing: false })

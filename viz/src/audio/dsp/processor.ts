@@ -163,6 +163,20 @@ export class FeatureProcessor {
     this.beat = new BeatTracker(frameRate)
   }
 
+  /** Drop seen in look-ahead audio is landing now: fire the drop on this frame, not after detection lag. */
+  private predictedDrop = false
+  triggerPredictedDrop(): void {
+    this.predictedDrop = true
+  }
+  /**
+   * Set every frame from look-ahead: a drop is known to land within a few seconds, so loud
+   * build-ups must not be mistaken for it — the real one fires on time via triggerPredictedDrop.
+   */
+  dropSoon = false
+  /** Seconds since the last drop fired (a new one needs a real section in between) */
+  private sinceDrop = 1e9
+  private activeFor = 0
+
   /** Called by file mode when a precomputed onset is due (latency-compensated). */
   triggerLookaheadKick(): void {
     this.lookaheadKick = true
@@ -174,6 +188,8 @@ export class FeatureProcessor {
     live.silenceGate = 0
     this.eShort = this.eMid = this.eLong = 0
     this.eHist = []
+    this.activeFor = 0
+    this.sinceDrop = 1e9
     live.energyState = 0
     this.arc.reset(live)
   }
@@ -326,6 +342,8 @@ export class FeatureProcessor {
   private classify(dt: number, live: LiveState): SongState {
     const cur = live.energyState
     this.stateTimer += dt
+    this.sinceDrop += dt
+    this.activeFor = live.silenceGate > 0.5 ? this.activeFor : this.activeFor + dt
     const kickDensity = this.kickTimes.length / 2 // kicks per second
     const h = this.eHist
     const rise = h.length >= 40 ? h[h.length - 1] - h[h.length - 40] : 0 // over ~4 s
@@ -338,10 +356,22 @@ export class FeatureProcessor {
     else want = 1
     // Drop: high energy jump after a build or a sudden bass return with dense kicks
     const jump = this.eShort - this.eLong
-    if (this.eShort > 0.58 && kickDensity >= 1.2 && (cur === 2 || this.buildTime > 3 || jump > 0.16)) {
+    // detector drops: not in the first seconds of audio (a song starting is not a drop), not
+    // again within the same climax, and not when look-ahead already knows when the drop lands
+    const detectorMayDrop = this.activeFor > 5 && this.sinceDrop > 12 && !this.dropSoon
+    if (detectorMayDrop && this.eShort > 0.58 && kickDensity >= 1.2 && (cur === 2 || this.buildTime > 3 || jump > 0.16)) {
       want = 3
       if (cur !== 3) this.dropHold = 6
     }
+    // look-ahead confirmed the drop lands now; energy envelopes lag the audible hit by ~0.5 s
+    if (this.predictedDrop) {
+      this.predictedDrop = false
+      if (cur !== 3 && live.silenceGate < 0.5) {
+        want = 3
+        this.dropHold = 6
+      }
+    }
+    if (want === 3 && cur !== 3) this.sinceDrop = 0
     if (cur === 2) this.buildTime += dt
     else if (cur !== 3) this.buildTime = Math.max(0, this.buildTime - dt * 0.5)
     if (want === cur) {

@@ -11,6 +11,7 @@
  * clock drift between the hub and the phone cannot accumulate.
  */
 import { FRAME, SPECTRUM_BINS } from '../audio/dsp/features'
+import { ContourDecimator, contourFromFrame, detectEvents, nextEvent, type ContourPoint, type LookaheadSource, type SongEvent } from '../audio/dsp/anticipation'
 import { HUB_BASE } from './client'
 
 export const HEAD_FLOATS = FRAME.SPECTRUM
@@ -58,8 +59,14 @@ export interface StreamInfo {
   nowSample: number
 }
 
-export class HubFeatureFeed {
+export class HubFeatureFeed implements LookaheadSource {
   private queue: FeatureRecord[] = []
+  /** 10 Hz loudness/bass/brightness contour: ~8 s already heard + everything not yet heard */
+  private contour: ContourPoint[] = []
+  private decimator = new ContourDecimator(0.1)
+  private events: SongEvent[] = []
+  private scanAt = 0
+  private playSec = 0
   private abort: AbortController | null = null
   private info: StreamInfo | null = null
   private timer = 0
@@ -76,7 +83,20 @@ export class HubFeatureFeed {
     private el: HTMLAudioElement,
     private delaySec: () => number,
     private onFrame: (frame: Float32Array, dt: number) => void,
+    /** false = look-ahead only (this browser analyzes the audio itself; we only read the future) */
+    private apply = true,
   ) {}
+
+  /** Next structural moment in the not-yet-heard audio. */
+  peek(): { event: SongEvent; eta: number } | null {
+    if (!this.info) return null
+    const e = nextEvent(this.events, this.playSec)
+    return e ? { event: e, eta: e.at - this.playSec } : null
+  }
+
+  horizon(): number {
+    return this.info ? Math.max(0, this.leadMs / 1000) : 0
+  }
 
   async start(): Promise<void> {
     this.closed = false
@@ -91,6 +111,9 @@ export class HubFeatureFeed {
     this.abort?.abort()
     this.abort = null
     this.queue.length = 0
+    this.contour.length = 0
+    this.events = []
+    this.decimator.reset()
   }
 
   get ready(): boolean {
@@ -133,8 +156,13 @@ export class HubFeatureFeed {
             buf.set(carry, 0)
             buf.set(value, carry.byteLength)
           }
+          const before = this.queue.length
           const used = decodeRecords(buf, this.queue)
           carry = buf.slice(used)
+          for (let i = before; i < this.queue.length; i++) {
+            const q = this.queue[i]
+            this.decimator.push(contourFromFrame(q.frame, q.sample / (this.info?.rate ?? 44100)), this.contour)
+          }
           // keep at most ~12 s of look-ahead
           if (this.queue.length > 1100) this.queue.splice(0, this.queue.length - 1100)
         }
@@ -155,9 +183,16 @@ export class HubFeatureFeed {
     const dt = 512 / info.rate
     // If we fell far behind (tab was hidden), skip ahead instead of fast-forwarding seconds of frames.
     const start = n > 40 ? n - 4 : 0
-    for (let i = start; i < n; i++) this.onFrame(this.queue[i].frame, dt)
+    if (this.apply) for (let i = start; i < n; i++) this.onFrame(this.queue[i].frame, dt)
     if (n) this.queue.splice(0, n)
     const now = performance.now()
+    // look-ahead scan: what is coming in the audio we already hold but have not heard
+    this.playSec = playSample / info.rate
+    while (this.contour.length && this.contour[0].t < this.playSec - 8) this.contour.shift()
+    if (now - this.scanAt > 200) {
+      this.scanAt = now
+      this.events = detectEvents(this.contour, this.playSec - 0.5)
+    }
     this.count += n - start
     if (now - this.countAt > 1000) {
       this.fps = (this.count * 1000) / (now - this.countAt || 1)

@@ -39,6 +39,48 @@ Press **D** (or tap **D** in the top bar) for the live data meter.
   a feedback zoom burst and a bloom surge. Release then decays over ~10 s.
 - **Calm passages:** the space draws in, motion slows, folds fall back to 1 and forms round off.
 
+## Anticipation: seeing the moment coming (`audio/dsp/anticipation.ts`, `core/choreography.ts`)
+
+Big moments are choreographed toward, not just reacted to. Spotify's audio-analysis API is
+unavailable, so everything comes from the signal itself.
+
+**How the next moment is predicted**
+
+| Path | How far ahead | Source |
+| --- | --- | --- |
+| Local file | whole song | offline pass scores the full track: every drop, breakdown (`fall`), lift and sudden `stop` with its exact time |
+| Home hub (iPhone and desktop) | ~4 s certain | the hub analyzes audio `HUB_LOOKAHEAD_SEC` (default 3 s) before listeners hear it, plus the 1.5 s stream backlog. Browsers scan the not-yet-heard frames every 200 ms. Desktop still analyzes locally and reads the hub feed only for the future |
+| Tab capture | inferred | build signatures: spectral brightness climbing (risers, filter sweeps), snare-roll acceleration, bass pulled out under held energy, rising tension, and the pre-drop gap. The drop is expected on the next phrase line (8 bars from where the build began, then every 4) |
+
+Look-ahead events come from `detectEvents`: a 10 Hz loudness / bass / brightness contour, each
+point comparing the next 1 s with the previous 3 s. A **drop** is a bass return of ≥6 dB with louder
+overall level, landing near the song's peak. A **fall** is ≥5 dB quieter (or the bass drops ≥9 dB).
+A **lift** is ≥4 dB louder without the bass. A **stop** is true silence after loud audio. A silence
+shorter than 1.6 s that the music bursts back out of is the breath before a drop, not a stop. When
+look-ahead is active it is trusted: the live detector may not call a drop that look-ahead does not
+see (loud build-ups and song intros stop triggering false drops), and a seen drop fires on its exact
+frame instead of ~0.5 s late.
+
+**How it is choreographed** (every value passes through springs or easing, so nothing cuts)
+
+| Phase | When | What you see |
+| --- | --- | --- |
+| Approach | up to ~8 bars before a drop (6–14 s), pressure eases in | space draws inward (trails sucked to the centre), a twist winds up like a spring, colour drains toward one tone, World B is held back, motion accelerates with the riser, trails lengthen, forms sharpen, more folds |
+| Inhale | the last beat before the hit (or before the pre-drop gap) | time slows to ~25 %, the vignette tightens, light dims ~12 % |
+| Break | the drop lands | the wound twist slingshots loose with overshoot, space blooms past its rest size, colour jumps to a new harmonic, motion bursts, then the existing drop explosion |
+| Afterglow | ~12 s after | everything eases home; the colour jump drifts back over ~16 s |
+| Settle | fast → slow (seen ahead up to 6 s early) | speed glides down, trails thicken, colour cools and drains, forms round off |
+| Lift | slow → fast | gentle acceleration and opening |
+| Tempo glide | the tempo changes | motion glides to the new tempo over about a bar, with a small swirl kick |
+
+If a guessed drop never comes, the tension dissolves over ~2 s instead of snapping back.
+**Per-song signature:** a hash of the track id picks the coil direction, the colour interval of the
+break (complementary, triadic, …) and how deep the approach draws in, so each song has its own
+transitions. Each further drop in a song hits up to ~50 % harder.
+
+The live meter (**D**) shows `ahead` (e.g. `drop in 3.2s`, or `(guess)` without look-ahead) and the
+build, riser, roll, gap, pull, inhale, afterglow and settle levels.
+
 ## Sync (hub stream)
 
 The hub analyzes the exact PCM it encodes and stamps each 512-sample frame with its sample
